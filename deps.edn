@@ -2,7 +2,7 @@
 
  :deps {org.clojure/clojure {:mvn/version "1.12.6"}
         com.google.code.externalsortinginjava/externalsortinginjava {:mvn/version "0.6.6"}
-        com.github.clojure-finance/clojask-io {:mvn/version "1.0.8"}}
+        com.github.clojure-finance/clojask-io {:mvn/version "1.0.9"}}
 
  :aliases
  {;; clojure -M:nrepl — nREPL server for interactive development.

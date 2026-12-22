@@ -471,3 +471,15 @@
     (let [grouped (a)]
       (ck/left-join grouped (b) "k" "k")
       (is (= ["k" "n"] (ck/get-col-names grouped)) "the dataframe itself stays grouped"))))
+
+(deftest quoted-cells-survive-a-compute
+  (let [content "name,city\n\"Lee, Ann\",\"New\nYork\"\n\"Bo \"\"B\"\"\",HK\n"
+        [path copy grouped] (map out ["quoted.csv" "quoted-copy.csv" "quoted-group.csv"])]
+    (spit path content)
+    (ck/compute (ck/dataframe path) 2 copy)
+    (is (= content (slurp copy)))
+    (is (= [["Lee, Ann" "New\nYork"] ["Bo \"B\"" "HK"]] (rows (ck/dataframe copy))))
+    (doseq [in-memory [false true]]
+      (ck/compute (doto (ck/dataframe path) (ck/group-by "city") (ck/aggregate gb/max "name" "max"))
+                  2 grouped :in-memory in-memory)
+      (is (= [["New\nYork" "Lee, Ann"] ["HK" "Bo \"B\""]] (rows (ck/dataframe grouped)))))))
