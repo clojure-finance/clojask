@@ -3,7 +3,6 @@
    identical workers and one output, all in this JVM. It replaced Onyx in
    clojask 2.1."
   (:require [clojure.java.io :as io]
-            [clojure.string :as string]
             [clojask.api.aggregate :refer [start]]
             [clojask.groupby :as groupby]
             [clojask.join :as join]
@@ -181,14 +180,14 @@
 (defn- group-worker
   "The work on one group of a group-aggregate, {:file f :d key}: the
    group's result rows, the formatted key followed by the aggregates and
-   reordered by index. f is a group file, or the key in source when the
-   groups are in memory."
+   reordered by index. f is a group file when source is a directory path,
+   else a key of the in-memory MGroup source."
   [df aggre-funcs index formatters source]
   (let [groupby-index (mapv #(nth % 1) (.getGroupbyKeys (:row-info df)))
         key-format (u/formatters-by-position (.getFormatter (:col-info df)) groupby-index)
         key-index (range (count groupby-index))]
     (fn [{:keys [file d]}]
-      (let [data (if (nil? source) (groupby/read-csv-seq file) (.getKey source file))
+      (let [data (if (string? source) (groupby/read-csv-seq file) (.getKey source file))
             pre (u/gets-format d key-index key-format)
             cols (zipmap (range) (apply map vector data))
             res (reduce (fn [res [func i]]
@@ -205,19 +204,20 @@
           (mapv (fn [row] (u/gets (concat pre row) index)) (apply map vector res)))))))
 
 (defn- groups
-  "An open for run: one {:file f :d key} per group, from source when the
-   groups are in memory, else from the group files."
+  "An open for run: one {:file f :d key} per group in source, an in-memory
+   MGroup or the path of a directory with group files."
   [source]
   (fn []
-    {:data (if (nil? source)
+    {:data (if (string? source)
              (map (fn [file] {:file file :d (read-string (u/decode-str (.getName file)))})
-                  (rest (file-seq (io/file "./.clojask/grouped"))))
+                  (rest (file-seq (io/file source))))
              (map (fn [key] {:file key :d (read-string key)})
                   (.getKeys source)))}))
 
 (defn start-aggre
-  "Aggregate every group on the pool and append the result rows to dist,
-   in the order the groups are listed."
+  "Aggregate every group in source, an in-memory MGroup or the path of a
+   directory with group files, on the pool and append the result rows to
+   dist, in the order the groups are listed."
   [num-work batch-size df source dist exception aggre-func index formatter out]
   (let [work (prepare "groupby aggregate" #(group-worker df aggre-func index formatter source))]
     (run-stage "groupby aggregate"
@@ -229,8 +229,8 @@
 
 (defn start-join
   "Join every row of a that passes the
-   filters to its matches in b, whose groups are in source when they are in
-   memory, else in the group files under .clojask/join/b/, and append the
+   filters to its matches in b, whose groups are in source, an in-memory
+   MGroup or the path of a directory with group files, and append the
    result rows to dist in a's order."
   [num-work batch-size a b source dist exception a-keys b-keys a-roll b-roll join-type limit a-index b-index b-format write-index out]
   (let [a-map (.getKeyIndex (:col-info a))
@@ -249,19 +249,20 @@
 (defn- outer-a-worker
   "The work on one group of a in an outer join: its rows crossed with the
    rows of b's group with the same key, or followed by empty cells when b
-   has none, reordered by write-index. A group is a key of mgroup-a when
-   the groups are in memory, else a file under .clojask/join/a/; a b group
-   file that matched is deleted, so only b's unmatched groups remain."
-  [mgroup-a mgroup-b a-index b-index write-index]
-  (let [a-new (range (count a-index))
+   has none, reordered by write-index. A group is a key of source-a when
+   the groups are in memory, else a file in the directory source-a; a b
+   group file that matched is deleted, so only b's unmatched groups remain."
+  [source-a source-b a-index b-index write-index]
+  (let [on-disk (string? source-a)
+        a-new (range (count a-index))
         b-new (range (count b-index))
         b-nil (repeat (count b-index) nil)]
     (fn [group]
-      (let [a-data (map #(u/gets % a-new) (if mgroup-a (.getKey mgroup-a group) (groupby/read-csv-seq group)))
-            b-group (if mgroup-a group (string/replace-first group "/a/" "/b/"))
-            b-data (when (if mgroup-a (.exists mgroup-b b-group) (.exists (io/file b-group)))
-                     (let [rows (mapv #(u/gets % b-new) (if mgroup-a (.getKey mgroup-b b-group) (groupby/read-csv-seq b-group)))]
-                       (when-not mgroup-a (io/delete-file b-group true))
+      (let [a-data (map #(u/gets % a-new) (if on-disk (groupby/read-csv-seq group) (.getKey source-a group)))
+            b-group (if on-disk (str source-b (.getName (io/file group))) group)
+            b-data (when (if on-disk (.exists (io/file b-group)) (.exists source-b b-group))
+                     (let [rows (mapv #(u/gets % b-new) (if on-disk (groupby/read-csv-seq b-group) (.getKey source-b b-group)))]
+                       (when on-disk (io/delete-file b-group true))
                        rows))]
         (mapv #(u/gets % write-index)
               (if b-data
@@ -271,40 +272,43 @@
 (defn- outer-b-worker
   "The work on one group of b that matched no group of a in an outer join:
    its rows after empty cells for a, reordered by write-index."
-  [mgroup-b a-index b-index write-index]
+  [source-b a-index b-index write-index]
   (let [b-new (range (count b-index))
         a-nil (repeat (count a-index) nil)]
     (fn [group]
       (mapv (fn [row] (u/gets (concat a-nil (u/gets row b-new)) write-index))
-            (if mgroup-b (.getKey mgroup-b group) (groupby/read-csv-seq group))))))
+            (if (string? source-b) (groupby/read-csv-seq group) (.getKey source-b group))))))
 
-(defn- group-files
-  "The paths of the group files in dir."
-  [dir]
-  (map str (rest (file-seq (io/file dir)))))
+(defn- group-names
+  "The groups in source: the keys of an in-memory MGroup, or the paths of
+   the group files in a directory."
+  [source]
+  (if (string? source)
+    (map str (rest (file-seq (io/file source))))
+    (.getKeys source)))
 
 (defn start-outer
   "Append to dist every group of a
    joined to b's group with the same key, then every group of b that had
-   none. The groups are in mgroup-a and mgroup-b when they are in memory,
-   else in the group files under .clojask/join/."
-  [num-work batch-size a b mgroup-a mgroup-b dist exception a-index b-index a-format b-format write-index out]
+   none. source-a and source-b hold the groups: in-memory MGroups, or the
+   paths of directories with group files."
+  [num-work batch-size a b source-a source-b dist exception a-index b-index a-format b-format write-index out]
   (run-stage "outer join"
              #(with-open [wtr (io/writer dist :append true)]
                 (let [sink (fn [rows] (out wtr rows))]
                   ;; step 1: every group of a, with its matches in b
-                  (when mgroup-a
-                    (doseq [key (.getKeys mgroup-a)]
-                      (.delete mgroup-b key)))
+                  (when-not (string? source-b)
+                    (doseq [key (.getKeys source-a)]
+                      (.delete source-b key)))
                   (run num-work
-                       (fn [] {:data (if mgroup-a (.getKeys mgroup-a) (group-files "./.clojask/join/a"))})
-                       (outer-a-worker mgroup-a mgroup-b a-index b-index write-index)
+                       (fn [] {:data (group-names source-a)})
+                       (outer-a-worker source-a source-b a-index b-index write-index)
                        sink)
                   ;; step 2: the groups of b that had no match
-                  (when mgroup-b
-                    (.final mgroup-b))
+                  (when-not (string? source-b)
+                    (.final source-b))
                   (run num-work
-                       (fn [] {:data (if mgroup-b (.getKeys mgroup-b) (group-files "./.clojask/join/b"))})
-                       (outer-b-worker mgroup-b a-index b-index write-index)
+                       (fn [] {:data (group-names source-b)})
+                       (outer-b-worker source-b a-index b-index write-index)
                        sink))))
   "success")

@@ -358,7 +358,7 @@
                 (throw (TypeException. (str "Selected columns do not exist: " (str/join ", " missing) ". get-col-names lists the valid names."))))))
         _ (when (and excel-path (not= output-format "xlsx"))
             (throw (TypeException. (str "Excel output is written as .xlsx only, so " output-dir " cannot be written. Use a .xlsx path."))))
-        _ (u/init-file output-dir nil)
+        _ (u/init-file output-dir)
         output-dir (if excel-path ".clojask/tmp.csv" (or output-dir ".clojask/tmp.csv"))] ;; fake one 
     (when custom-header
       (with-open [wrtr (io/writer output-dir)]
@@ -412,5 +412,5 @@
 
 (defn sort
   [this list output-dir]
-  (u/init-file output-dir nil)
+  (u/init-file output-dir)
   (.sort this list output-dir))

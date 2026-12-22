@@ -289,11 +289,10 @@
         (throw (TypeException. (str "No such type: " type ". Supported types are "
                                     (str/join ", " (clojure.core/sort (keys u/type-operation-map)))
                                     ". You could instead write your parsing function with set-parser."))))
-      ;; set-format-string installs the parser and formatter for this
-      ;; type's format string; deref right away so the column keeps them.
       ;; One ColInfo change, so a failed errorPredetect rolls back both.
-      (u/set-format-string type)
-      (.setTypeFormatter col-info (deref (nth oprs 0)) (deref (nth oprs 1)) colName)
+      (let [pattern (when-let [i (str/index-of type ":")] (subs type (inc i)))
+            [parser formatter] (oprs pattern)]
+        (.setTypeFormatter col-info parser formatter colName))
       this))
 
   (setParser
@@ -344,38 +343,38 @@
   (computeGroupAggre
     [this ^int num-worker ^String output-dir ^boolean exception select ifheader out inmemory]
     (.computeTypeCheck this num-worker output-dir)
-    (try
-     (let [groupby-keys (.getGroupbyKeys row-info)
-           aggre-keys (.getAggreFunc row-info)
-           select (if (coll? select) select [select])
-           select (if (= select [nil])
-                    (vec (take (+ (count groupby-keys) (count aggre-keys)) (iterate inc 0)))
-                    (mapv (fn [key] (.indexOf (.getColNames this) key)) select))
-           data-index (mapv #(- % (count groupby-keys)) (remove #(< % (count groupby-keys)) select))
-           groupby-index (vec (apply sorted-set (mapv #(nth % 1) (concat groupby-keys (u/gets aggre-keys data-index)))))
-           mgroup (MGroup. (transient {}))
-           res (engine/start-groupby
-                num-worker batch-size this (if inmemory mgroup ".clojask/grouped/") groupby-keys groupby-index exception)]
-       (if (= aggre-keys [])
-         (println (str "Since the dataframe is only grouped by but not aggregated, the result will be the same as to choose the distinct values of "
-                       "the groupby keys.")))
-       (if (= ifheader true) (.printCol this output-dir select out))
-       (if (= res "success")
-         (let [shift-func (fn [pair]
-                            [(first pair) (let [index (nth pair 1)]
-                                            (.indexOf groupby-index index))])
-               aggre-func (mapv shift-func (u/gets aggre-keys data-index))
-               formatter (.getFormatter (.col-info this))
-               formatter (u/formatters-by-position formatter groupby-index)]
-           (.final mgroup)
-           (if (= "success" (engine/start-aggre
-                             num-worker batch-size this (if inmemory mgroup nil) output-dir exception aggre-func select formatter out))
-             "success"
-             (throw (OperationException. "Error when aggregating."))))
-         (throw (OperationException. "Error when grouping by."))))
-      (finally
-        ;; the group files only serve this compute
-        (if (not inmemory) (u/clean-group-files)))))
+    (let [source (if inmemory (MGroup. (transient {})) (u/make-temp-dir))]
+      (try
+       (let [groupby-keys (.getGroupbyKeys row-info)
+             aggre-keys (.getAggreFunc row-info)
+             select (if (coll? select) select [select])
+             select (if (= select [nil])
+                      (vec (take (+ (count groupby-keys) (count aggre-keys)) (iterate inc 0)))
+                      (mapv (fn [key] (.indexOf (.getColNames this) key)) select))
+             data-index (mapv #(- % (count groupby-keys)) (remove #(< % (count groupby-keys)) select))
+             groupby-index (vec (apply sorted-set (mapv #(nth % 1) (concat groupby-keys (u/gets aggre-keys data-index)))))
+             res (engine/start-groupby
+                  num-worker batch-size this source groupby-keys groupby-index exception)]
+         (if (= aggre-keys [])
+           (println (str "Since the dataframe is only grouped by but not aggregated, the result will be the same as to choose the distinct values of "
+                         "the groupby keys.")))
+         (if (= ifheader true) (.printCol this output-dir select out))
+         (if (= res "success")
+           (let [shift-func (fn [pair]
+                              [(first pair) (let [index (nth pair 1)]
+                                              (.indexOf groupby-index index))])
+                 aggre-func (mapv shift-func (u/gets aggre-keys data-index))
+                 formatter (.getFormatter (.col-info this))
+                 formatter (u/formatters-by-position formatter groupby-index)]
+             (if inmemory (.final source))
+             (if (= "success" (engine/start-aggre
+                               num-worker batch-size this source output-dir exception aggre-func select formatter out))
+               "success"
+               (throw (OperationException. "Error when aggregating."))))
+           (throw (OperationException. "Error when grouping by."))))
+        (finally
+          ;; the group files only serve this compute
+          (if (not inmemory) (u/delete-temp-dir source))))))
 
   (sort
     [this list output-dir]

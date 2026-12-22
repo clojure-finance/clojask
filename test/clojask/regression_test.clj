@@ -74,10 +74,12 @@
     (is (= 5 (count (lines path))) "header and four departments")
     (is (not-any? #(str/includes? % "!") (lines path)))))
 
-(defn- stray-tmp-files [dir]
-  (->> (file-seq (io/file dir))
-       (remove #(.isDirectory %))
-       (mapv str)))
+(defn- temp-dirs
+  "The temporary directories of computes under .clojask/."
+  []
+  (->> (.listFiles (io/file ".clojask"))
+       (map #(.getName %))
+       (filterv #(re-matches #"\d+-\d+" %))))
 
 (deftest group-files-deleted-when-compute-finishes
   (let [df (ck/dataframe input)
@@ -87,7 +89,7 @@
     (ck/aggregate df gb/mean ["Salary"] ["mean-salary"])
     (ck/compute df 2 path)
     (is (< 1 (count (lines path))))
-    (is (= [] (stray-tmp-files ".clojask/grouped")))))
+    (is (= [] (temp-dirs)))))
 
 (deftest join-files-deleted-when-compute-finishes
   (let [a (ck/dataframe input)
@@ -95,7 +97,7 @@
         path (out "join-clean.csv")]
     (ck/compute (ck/inner-join a b ["Employee"] ["Employee"]) 2 path)
     (is (< 1 (count (lines path))))
-    (is (= [] (stray-tmp-files ".clojask/join")))))
+    (is (= [] (temp-dirs)))))
 
 (deftest join-swaps-larger-side-but-keeps-column-order
   (let [a-path (out "order-a.csv")
@@ -272,3 +274,73 @@
         (ck/set-type df "Salary" "int")
         (ck/group-by df [f "Salary"])
         (is (= col (first (ck/get-col-names df))))))))
+
+(defn- in-parallel
+  "(f i) for every i below n, each on its own thread, all started together."
+  [n f]
+  (let [start (promise)
+        results (mapv (fn [i] (future @start (f i))) (range n))]
+    (deliver start true)
+    (mapv deref results)))
+
+(deftest concurrent-computes-do-not-share-group-files
+  (let [n 4
+        ks (map #(str "k" %) (range 20))
+        left (fn [i] (out (str "concurrent-input-left-" i ".csv")))
+        right (fn [i] (out (str "concurrent-input-right-" i ".csv")))]
+    ;; the same keys in every input, but values that tell the inputs apart
+    (dotimes [i n]
+      (spit (left i) (str "k,v\n" (str/join (for [_ (range 20) k ks] (str k "," i "\n")))))
+      (spit (right i) (str "k,w\n" (str/join (for [k ks] (str k ",w" i "\n"))))))
+    (testing "group-by and aggregate"
+      (let [path #(out (str "concurrent-group-" % ".csv"))]
+        (in-parallel n (fn [i]
+                         (let [df (ck/dataframe (left i))]
+                           (ck/set-type df "v" "int")
+                           (ck/group-by df ["k"])
+                           (ck/aggregate df gb/sum ["v"] ["sum"])
+                           (ck/compute df 2 (path i)))))
+        (dotimes [i n]
+          (is (= (set (map #(str % "," (* 20 i)) ks))
+                 (set (rest (lines (path i)))))))))
+    (doseq [[label join] [["inner" ck/inner-join] ["left" ck/left-join] ["outer" ck/outer-join]]]
+      (testing (str label " join")
+        (let [path #(out (str "concurrent-" label "-" % ".csv"))]
+          (in-parallel n (fn [i]
+                           (ck/compute (join (ck/dataframe (left i)) (ck/dataframe (right i)) ["k"] ["k"])
+                                       2 (path i))))
+          (dotimes [i n]
+            (is (= (frequencies (for [_ (range 20) k ks] (str k "," i "," k ",w" i)))
+                   (frequencies (rest (lines (path i))))))))))
+    (is (= [] (temp-dirs)))))
+
+(deftest concurrent-set-type-keeps-each-date-format
+  (let [results (in-parallel 8 (fn [i]
+                                 (let [[pattern cell] (if (even? i)
+                                                        ["yyyy-MM-dd" "2020-03-04"]
+                                                        ["dd/MM/yyyy" "04/03/2020"])]
+                                   (dotimes [_ 20]
+                                     (let [df (ck/dataframe (fn [] [["d"] [cell]]))]
+                                       (ck/set-type df "d" (str "date:" pattern))
+                                       (when (not= [["d"] [cell]] (ck/compute df 1 nil))
+                                         (throw (Exception. (str "wrong output for " pattern))))))
+                                   :ok)))]
+    (is (= (repeat 8 :ok) results))))
+
+(deftest temp-dirs-of-dead-processes-are-deleted
+  (let [process (.start (ProcessBuilder. ["true"]))
+        _ (.waitFor process)
+        group-file (fn [pid] (io/file ".clojask" (str pid "-1") "group"))
+        dead (group-file (.pid process))
+        live (group-file (.pid (java.lang.ProcessHandle/current)))]
+    (try
+      (doseq [file [dead live]]
+        (io/make-parents file)
+        (spit file "x"))
+      (ck/compute (ck/dataframe input) 1 nil)
+      (is (not (.exists (.getParentFile dead))) "left by a crashed run")
+      (is (.exists live) "may belong to a running compute")
+      (finally
+        (doseq [file [dead live]]
+          (io/delete-file file true)
+          (io/delete-file (.getParentFile file) true))))))

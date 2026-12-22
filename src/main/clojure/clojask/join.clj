@@ -9,8 +9,8 @@
     (if (nil? dist) (str a-val) (str dist (u/encode-str (str a-val))))))
 
 (defn output-join-inner
-  [writer a-row a-keys a-map b-keys count a-roll b-roll a-format b-format a-index b-index join-index write-func]
-  (let [filename (gen-join-filenames ".clojask/join/b/" a-row a-keys)]
+  [source writer a-row a-keys a-map b-keys count a-roll b-roll a-format b-format a-index b-index join-index write-func]
+  (let [filename (gen-join-filenames source a-row a-keys)]
     (if (.exists (io/file filename))
       (let [a-row (u/gets-format a-row a-index a-format)
             filename (io/reader filename)]
@@ -30,8 +30,8 @@
 
 (defn output-join-loo
   "used for left join right join or outter join"
-  [writer a-row a-keys a-map b-keys count a-roll b-roll a-format b-format a-index b-index join-index write-func]
-  (let [filename (gen-join-filenames ".clojask/join/b/" a-row a-keys)]
+  [source writer a-row a-keys a-map b-keys count a-roll b-roll a-format b-format a-index b-index join-index write-func]
+  (let [filename (gen-join-filenames source a-row a-keys)]
     (if (.exists (io/file filename))
       (let [filename (io/reader filename)]
         (doseq [b-row (read-csv-seq filename)]
@@ -59,12 +59,12 @@
 (defn join-func
   "The function that writes the joined rows of one row of a, for join type
    1 (inner), 2 (left or right), 4 (rolling forward) or 5 (rolling
-   backward). source holds b's groups when they are in memory, else nil and
-   they are files under .clojask/join/b/."
+   backward). source holds b's groups: an in-memory MGroup, or the path of
+   the directory with their group files."
   [type limit source]
     (case type
-      1 (if (nil? source) output-join-inner (partial output-join-inner-mem source))
-      2 (if (nil? source) output-join-loo (partial output-join-loo-mem source))
+      1 (partial (if (string? source) output-join-inner output-join-inner-mem) source)
+      2 (partial (if (string? source) output-join-loo output-join-loo-mem) source)
       ;; 4 output-join-forward
       4 (let [roll-join-get-line-forward (fn [bench filename index]
                                            (let [memo (volatile! nil)
@@ -85,9 +85,9 @@
                                                        (do (vreset! memo val)
                                                            (vreset! res (first row))))))
                                                  @res))]
-          (if (nil? source)
+          (if (string? source)
             (fn [writer a-row a-keys a-map b-keys count a-roll b-roll a-format b-format a-index b-index join-index write-func]
-              (let [filename (gen-join-filenames ".clojask/join/b/" a-row a-keys)]
+              (let [filename (gen-join-filenames source a-row a-keys)]
                 (if (.exists (io/file filename))
                   (let [filename (io/reader filename)]
                     (if-let [b-row (roll-join-get-line-forward (nth a-row a-roll) filename b-roll)] ;; bench is a string
@@ -132,10 +132,10 @@
                                                        (do (vreset! memo val)
                                                            (vreset! res (first row))))))
                                                  @res))]
-          (if (nil? source)
+          (if (string? source)
            (fn
             [writer a-row a-keys a-map b-keys count a-roll b-roll a-format b-format a-index b-index join-index write-func]
-            (let [filename (gen-join-filenames ".clojask/join/b/" a-row a-keys)]
+            (let [filename (gen-join-filenames source a-row a-keys)]
               (if (.exists (io/file filename))
                 (let [filename (io/reader filename)]
                   (if-let [b-row (roll-join-get-line-backward (nth a-row a-roll) filename b-roll)] ;; bench is a string

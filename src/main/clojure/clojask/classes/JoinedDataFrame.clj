@@ -103,41 +103,37 @@
           a-format (clojask.utils/formatters-by-position (.getFormatter (.col-info a)) a-index)
           b-format (clojask.utils/formatters-by-position (.getFormatter (.col-info b)) b-index)
           write-index (mapv (fn [num] (count (remove #(>= % num) (concat a-index (mapv #(+ % na) b-index))))) internal)
-          mgroup-a (MGroupJoinOuter. (transient {}) (transient {}) false)
-          mgroup-b (if (not= type 3) (MGroupJoin. (transient {}) (transient {}) (or (= 4 type) (= 5 type))) (MGroupJoinOuter. (transient {}) (transient {}) (or (= 4 type) (= 5 type))))
+          ;; only an outer join groups a as well
+          source-a (cond (not= type 3) nil
+                         inmemory (MGroupJoinOuter. (transient {}) (transient {}) false)
+                         :else (clojask.utils/make-temp-dir))
+          source-b (cond (not inmemory) (clojask.utils/make-temp-dir)
+                         (= type 3) (MGroupJoinOuter. (transient {}) (transient {}) false)
+                         :else (MGroupJoin. (transient {}) (transient {}) (or (= 4 type) (= 5 type))))
           group (fn [df & args] (apply engine/start-groupby num-worker (:batch-size df) df args))
           join (fn [& args] (apply engine/start-join num-worker (:batch-size a) a args))
           outer (fn [& args] (apply engine/start-outer num-worker (:batch-size a) a args))]
-      (if (= ifheader true) (.printCol this output-dir select out))
       (try
+       (if (= ifheader true) (.printCol this output-dir select out))
        (cond
          (or (= type 0) (= type 1) (= type 2)) ;; inner left right join
          (do
-           (if inmemory
-             (group b mgroup-b b-keys b-index exception)
-             (group b "./.clojask/join/b/" b-keys b-index exception :format true))
-           (.final mgroup-b)
-           (join b (if inmemory mgroup-b nil) output-dir exception a-keys b-keys a-roll b-roll type limit a-index (vec (take (count b-index) (iterate inc 0))) b-format write-index out))
+           (group b source-b b-keys b-index exception :format true)
+           (if inmemory (.final source-b))
+           (join b source-b output-dir exception a-keys b-keys a-roll b-roll type limit a-index (vec (take (count b-index) (iterate inc 0))) b-format write-index out))
          (= type 3) ;; outer join
          (do
-           (if inmemory
-             (do
-               (group a mgroup-a a-keys a-index exception)
-               (group b mgroup-b b-keys b-index exception)
-               (.final mgroup-a)
-               )
-             (do
-               (group a "./.clojask/join/a/" a-keys a-index exception :format true)
-               (group b "./.clojask/join/b/" b-keys b-index exception :format true)))
-           (outer b (if inmemory mgroup-a nil) (if inmemory mgroup-b nil) output-dir exception a-index b-index a-format b-format write-index out))
+           (group a source-a a-keys a-index exception :format true)
+           (group b source-b b-keys b-index exception :format true)
+           (if inmemory (.final source-a))
+           (outer b source-a source-b output-dir exception a-index b-index a-format b-format write-index out))
          (or (= type 4) (= type 5))  ;; rolling join
          (do
-           (if inmemory
-             (group b mgroup-b b-keys b-index exception)
-             (group b "./.clojask/join/b/" b-keys b-index exception))
-           (.final mgroup-b)
-           (join b (if inmemory mgroup-b nil) output-dir exception a-keys b-keys a-roll b-roll type limit a-index (vec (take (count b-index) (iterate inc 0))) b-format write-index out)))
+           (group b source-b b-keys b-index exception)
+           (if inmemory (.final source-b))
+           (join b source-b output-dir exception a-keys b-keys a-roll b-roll type limit a-index (vec (take (count b-index) (iterate inc 0))) b-format write-index out)))
        (finally
          ;; the group files only serve this compute
-         (if (not inmemory) (clojask.utils/clean-group-files)))))))
+         (when-not inmemory
+           (run! clojask.utils/delete-temp-dir (remove nil? [source-a source-b]))))))))
 

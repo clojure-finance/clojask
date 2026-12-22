@@ -92,9 +92,8 @@
                           (apply ck/compute df 2 (str dir "failed.csv") opts)))
     (finally
       (reset! boom? false)))
-  (doseq [d [".clojask/grouped" ".clojask/join"]]
-    (is (empty? (remove #(.isDirectory %) (file-seq (io/file d))))
-        (str "the files under " d " are deleted"))))
+  (is (not-any? #(re-matches #"\d+-\d+" (.getName %)) (.listFiles (io/file ".clojask")))
+      "the compute's temporary directory is deleted"))
 
 (deftest aggregate-failure-is-staged
   (testing "aggregate"

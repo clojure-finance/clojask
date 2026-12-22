@@ -2,7 +2,10 @@
   "Utility functions used in dataframe."
   (:require [clojure.string :as str]
             [clojure.java.io :as io])
-  (:import (java.util Base64)))
+  (:import (java.lang ProcessHandle)
+           (java.nio.file Files)
+           (java.nio.file.attribute FileAttribute)
+           (java.util Base64)))
 
 (defn gets
   "unlike core/get, get elements from indices"
@@ -72,75 +75,39 @@
               (recur rem)
               false)))))))
 
-(def toInt
-  (atom (fn [string]
-          (try
-            (Integer/parseInt string)
-            (catch Exception e nil)))))
-
-(def toDouble
-  (atom (fn [string]
-          (try
-            (Double/parseDouble string)
-            (catch Exception e nil)))))
-
-(def toString
-  (atom (fn [string]
-          string)))
-
-(def fromString
-  (atom (fn [_] (str _))))
-
-(def toDate
-  (atom (fn [string]
-          (try
-            (.parse (java.text.SimpleDateFormat. "yyyy-MM-dd") string)
-            (catch Exception e nil)
-            ))))
-
-(def fromDate
-  (atom (fn [date]
-          (if (= (type date) java.util.Date)
-            (.format (java.text.SimpleDateFormat. "yyyy-MM-dd") date)
-            date))))
-
-(defn set-format-string
-  [string]
-  (if (or (str/starts-with? string "date:") (str/starts-with? string "datetime:"))
-    (let [format-string (subs string (inc (str/index-of string ":")))]
-      (reset! toDate
-              (fn [string]
-                (try
-                  (.parse (java.text.SimpleDateFormat. format-string) string)
-                  (catch Exception e (throw e))
-                  (catch Exception e nil)
-                  )))
-
-      (reset! fromDate
-              (fn [date]
-                (if (= (type date) java.util.Date)
-                  (.format (java.text.SimpleDateFormat. format-string) date)
-                  date))))
-    (do
-      (reset! toDate
-              (fn [string]
-                (try
-                  (.parse (java.text.SimpleDateFormat. "yyyy-MM-dd") string)
-                  (catch Exception e nil)
-                  )))
-
-      (reset! fromDate
-              (fn [date]
-                (if (= (type date) java.util.Date)
-                  (.format (java.text.SimpleDateFormat. "yyyy-MM-dd") date)
-                  date))))))
+(defn- date-functions
+  "The parser and formatter of a date column. Without a pattern the format
+   is yyyy-MM-dd and a cell that does not parse becomes nil; with one, it
+   throws."
+  [pattern]
+  (let [parse (fn [string] (.parse (java.text.SimpleDateFormat. (or pattern "yyyy-MM-dd")) string))]
+    [(if pattern
+       parse
+       (fn [string]
+         (try
+           (parse string)
+           (catch Exception _ nil))))
+     (fn [date]
+       (if (= (type date) java.util.Date)
+         (.format (java.text.SimpleDateFormat. (or pattern "yyyy-MM-dd")) date)
+         date))]))
 
 (def type-operation-map
-  {"int" [toInt fromString]
-   "double" [toDouble fromString]
-   "string" [toString fromString]
-   "date" [toDate fromDate]
-   "datetime" [toDate fromDate]})
+  "For each type name, a function from the pattern after the colon (or nil)
+   to the type's parser and formatter."
+  {"int" (fn [_] [(fn [string]
+                    (try
+                      (Integer/parseInt string)
+                      (catch Exception _ nil)))
+                  str])
+   "double" (fn [_] [(fn [string]
+                       (try
+                         (Double/parseDouble string)
+                         (catch Exception _ nil)))
+                     str])
+   "string" (fn [_] [identity str])
+   "date" date-functions
+   "datetime" date-functions})
 
 (defn is-in
   [col dataframe]
@@ -164,27 +131,48 @@
   [cols dataframe]
   (filter (fn [col] (is-in col dataframe)) cols))
 
-(defn clean-group-files
-  "Delete the temporary group files under .clojask/grouped and .clojask/join.
-   The computes that write them call this in a finally; init-file also runs
-   it at the start of every compute as a safety net for crashed runs."
+(defn make-temp-dir
+  "Create a directory under .clojask/ for the temporary files of one
+   compute and return its path, ending in a slash. Its name starts with the
+   id of this process, for delete-stale-temp-dirs."
   []
-  (doseq [dir ["./.clojask/grouped/" "./.clojask/join/"]
-          file (rest (file-seq (io/file dir)))]
-    (try
-      (io/delete-file file)
-      (catch Exception e nil))))
+  (let [root (io/file "./.clojask")]
+    (.mkdirs root)
+    (str (Files/createTempDirectory (.toPath root)
+                                    (str (.pid (ProcessHandle/current)) "-")
+                                    (make-array FileAttribute 0))
+         "/")))
+
+(defn delete-temp-dir
+  "Delete dir and everything in it. Files that cannot be deleted are left
+   for delete-stale-temp-dirs."
+  [dir]
+  (doseq [file (reverse (file-seq (io/file dir)))]
+    (io/delete-file file true)))
+
+(defn- running?
+  [pid]
+  (let [process (ProcessHandle/of pid)]
+    (and (.isPresent process) (.isAlive ^ProcessHandle (.get process)))))
+
+(defn delete-stale-temp-dirs
+  "Delete the temporary directories of processes that are gone, left behind
+   when a JVM is killed during a compute. Those of a running process may be
+   in use, so they stay."
+  []
+  (doseq [dir (.listFiles (io/file "./.clojask"))]
+    (when-let [[_ pid] (re-matches #"(\d{1,18})-\d+" (.getName dir))]
+      (when-not (running? (parse-long pid))
+        (delete-temp-dir dir)))))
 
 (defn init-file
-  [out-dir header]
-  (if (not= out-dir nil)
-   (io/delete-file out-dir true))
-  (clean-group-files)
-  (io/make-parents "./.clojask/grouped/a.txt")
-  (io/make-parents "./.clojask/join/a/a.txt")
-  (io/make-parents "./.clojask/join/b/a.txt")
-  (io/make-parents "./.clojask/sort/a.txt")
-  )
+  "Prepare a compute or sort that writes to out-dir, nil for none: delete
+   the old output and what crashed runs left under .clojask/."
+  [out-dir]
+  (when out-dir
+    (io/delete-file out-dir true))
+  (.mkdirs (io/file "./.clojask"))
+  (delete-stale-temp-dirs))
 
 (defn formatters-by-position
   "Formatters keyed by position in indices instead of by column index.
