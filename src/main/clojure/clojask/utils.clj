@@ -175,6 +175,11 @@
   [formatters indices]
   (into {} (keep-indexed (fn [i col] (when-let [f (get formatters col)] [i f])) indices)))
 
+(defn error-text
+  "The message of e, or its class if it has none."
+  [^Throwable e]
+  (or (.getMessage e) (.getName (class e))))
+
 (defn get-type-string
   [x]
   (if (not= x nil)

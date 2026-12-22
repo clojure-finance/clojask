@@ -8,19 +8,20 @@
   "The row whose cell at index comes closest to bench without passing it:
    the largest one not above bench when forward?, else the smallest one not
    below it. Only cells for which (limit bench cell) holds count; of equal
-   ones the first row wins. nil if there is none."
+   ones the first row wins. nil if there is none. A missing value, nil,
+   matches nothing."
   [forward? limit bench index rows]
   (let [order (if forward? compare #(compare %2 %1))]
     (reduce (fn [best row]
-              (let [cell (nth row index)
-                    best-cell (some-> best (nth index))]
-                (if (and (<= (order cell bench) 0)
+              (let [cell (nth row index)]
+                (if (and (some? cell)
+                         (<= (order cell bench) 0)
                          (limit bench cell)
-                         (or (nil? best-cell) (pos? (order cell best-cell))))
+                         (or (nil? best) (pos? (order cell (nth best index)))))
                   row
                   best)))
             nil
-            rows)))
+            (when (some? bench) rows))))
 
 (defn joined-rows
   "A function from a row of a to the rows it contributes to the join. type

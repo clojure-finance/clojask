@@ -101,7 +101,7 @@
       (DataFrame. path (or (:paths probe) (when path [path])) func 300 col-info (RowInfo. [] [] [] [] {})
                   (:size probe) (atom output-func) if-header))
     (catch Exception e
-      (throw (TypeException. "Error in initializing the dataframe." e)))))
+      (throw (TypeException. (str "Error in initializing the dataframe. (original error: " (u/error-text e) ")") e)))))
 
 (defn filter
   [this cols predicate]

@@ -483,3 +483,19 @@
       (ck/compute (doto (ck/dataframe path) (ck/group-by "city") (ck/aggregate gb/max "name" "max"))
                   2 grouped :in-memory in-memory)
       (is (= [["New\nYork" "Lee, Ann"] ["HK" "Bo \"B\""]] (rows (ck/dataframe grouped)))))))
+
+(deftest rolling-joins-skip-missing-roll-values
+  (let [df (fn [& vs] (doto (ck/dataframe (fn [] (into [["k" "v"]] (map (fn [v] ["a" v])) vs)))
+                        (ck/set-type "v" "int")))]
+    (doseq [in-memory [false true]
+            opts [[] [:limit (fn [a b] (< (abs (- a b)) 10))]]]
+      (is (= [["a" "" "" ""] ["a" "5" "a" "3"] ["a" "1" "" ""]]
+             (rows (apply ck/rolling-join-forward (df "" "5" "1") (df "" "3") "k" "k" "v" "v" opts) :in-memory in-memory)))
+      (is (= [["a" "" "" ""] ["a" "5" "" ""] ["a" "1" "a" "3"]]
+             (rows (apply ck/rolling-join-backward (df "" "5" "1") (df "3" "") "k" "k" "v" "v" opts) :in-memory in-memory))))))
+
+(deftest errors-name-their-cause
+  (is (thrown-with-msg? TypeException #"no-such-file.csv" (ck/dataframe "no-such-file.csv")))
+  (is (thrown-with-msg? OperationException #"IndexOutOfBounds"
+                        (ck/group-by (ck/dataframe (fn [] [["a" "b"] ["1"]])) "b"))
+      "an exception without a message"))

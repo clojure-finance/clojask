@@ -368,7 +368,7 @@
         (catch Exception e
           (do
             (.rollback this)
-            (throw (OperationException. (format  (str msg " (original error: %s)") (str (.getMessage e)))))))))
+            (throw (OperationException. (str msg " (original error: " (u/error-text e) ")") e))))))
     (.commit this))
 
   (rollback

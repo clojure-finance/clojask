@@ -452,7 +452,7 @@ This means you cannot further apply complicated operations to a joined dataframe
 
 #### rolling-join-forward / rolling-join-backward
 
-Rolling join two dataframes on columns. For each row of a, forward finds the largest b roll value not greater than a's; backward finds the smallest b roll value not smaller than a's.
+Rolling join two dataframes on columns. For each row of a, forward finds the largest b roll value not greater than a's; backward finds the smallest b roll value not smaller than a's. A missing roll value (`nil`) on either side matches nothing.
 
 *You can refer to [here](https://www.r-bloggers.com/2016/06/understanding-data-table-rolling-joins/) for more details about rolling joins.*
 

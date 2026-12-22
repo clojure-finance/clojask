@@ -76,7 +76,7 @@
 
 (defn- stage-error
   [stage ^Throwable e]
-  (ExecutionException. (format "[%s] (original error: %s)" stage (.getMessage e)) e))
+  (ExecutionException. (format "[%s] (original error: %s)" stage (u/error-text e)) e))
 
 (defn- row-worker
   "The work on one batch of rows: the columns at index of every row that
