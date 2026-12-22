@@ -1,4 +1,5 @@
 (ns clojask.preview
+  "The first rows of what compute would return, as maps, from a sample."
   (:require [clojask.utils :refer [eval-res filter-check]]
             [clojask.groupby :refer [group-key]]
             [clojask.api.aggregate :as aggre]))

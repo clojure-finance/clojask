@@ -1,4 +1,5 @@
 (ns clojask.dataframe
+  "The public API: make a dataframe, add lazy operations to it, compute it."
   (:require clojask-io.core
             [clojask-io.input :refer [read-file read-excel]]
             [clojask-io.output :as output]
@@ -93,8 +94,7 @@
           func (fn []
                  (let [{:keys [data close]} (open)]
                    {:data (if if-header (rest data) data) :close close}))
-          output-func (or (:output probe)
-                          (fn [wtr rows] (doseq [row rows] (.write wtr (str (str/join "," row) "\n")))))
+          output-func (or (:output probe) (output/get-output-func "csv"))
           path (if (fn? path) (:path probe) path)]
       (.init col-info col-names)
       (when-let [close (:close probe)] (close))
@@ -171,7 +171,8 @@
   result))
 
 (defn- join-args
-  "Check the arguments that every join takes. Returns a-keys and b-keys as
+  "Check the arguments that every join takes. Returns a and b without
+   group-by and aggregations, and a-keys and b-keys as
    [function column-index] pairs."
   [a b a-keys b-keys col-prefix]
   (when-not (and (instance? DataFrame a) (instance? DataFrame b))
@@ -180,22 +181,26 @@
                   (mapv (fn [[func col]] [func (get (.getKeyIndex (:col-info df)) col)])
                         (u/proc-groupby-key keys)))
         a-keys (indexed a a-keys)
-        b-keys (indexed b b-keys)]
+        b-keys (indexed b b-keys)
+        grouped? (fn [df] (or (not= (.getAggreFunc (:row-info df)) []) (not= (.getGroupbyKeys (:row-info df)) [])))
+        ungrouped (fn [df] (if (grouped? df)
+                             (assoc df :row-info (RowInfo. (.getFilters (:row-info df)) [] [] [] {}))
+                             df))]
     (when-not (= (count a-keys) (count b-keys))
       (throw (TypeException. "The length of left keys and right keys should be equal.")))
     (when-not (= (count col-prefix) 2)
       (throw (TypeException. "The length of col-prefix should be equal to 2.")))
     (when (some nil? (map second (concat a-keys b-keys)))
       (throw (TypeException. "Input includes non-existent column name(s).")))
-    (when (some (fn [df] (or (not= (.getAggreFunc (:row-info df)) []) (not= (.getGroupbyKeys (:row-info df)) []))) [a b])
+    (when (some grouped? [a b])
       (println "The groupby and aggregation operations of the dataframes will be ignored."))
-    [a-keys b-keys]))
+    [(ungrouped a) (ungrouped b) a-keys b-keys]))
 
 (defn- symmetric-join
   "An inner (type 1) or outer (type 3) join, which groups the smaller
    dataframe: record b. swapped says that this is the caller's first."
   [type a b a-keys b-keys col-prefix]
-  (let [[a-keys b-keys] (join-args a b a-keys b-keys col-prefix)
+  (let [[a b a-keys b-keys] (join-args a b a-keys b-keys col-prefix)
         output (atom (.getOutput a))]
     (if (>= (compare (:size a) (:size b)) 0)
       (JoinedDataFrame. a b a-keys b-keys nil nil type nil col-prefix false output)
@@ -206,7 +211,7 @@
   [type a b a-keys b-keys a-roll b-roll col-prefix limit]
   (when-not (and (string? a-roll) (string? b-roll))
     (throw (TypeException. "Rolling keys should be strings")))
-  (let [[a-keys b-keys] (join-args a b a-keys b-keys col-prefix)
+  (let [[a b a-keys b-keys] (join-args a b a-keys b-keys col-prefix)
         a-roll (get (.getKeyIndex (:col-info a)) a-roll)
         b-roll (get (.getKeyIndex (:col-info b)) b-roll)]
     (when-not (and a-roll b-roll)
@@ -219,13 +224,13 @@
 
 (defn left-join
   [a b a-keys b-keys & {:keys [col-prefix] :or {col-prefix ["1" "2"]}}]
-  (let [[a-keys b-keys] (join-args a b a-keys b-keys col-prefix)]
+  (let [[a b a-keys b-keys] (join-args a b a-keys b-keys col-prefix)]
     (JoinedDataFrame. a b a-keys b-keys nil nil 2 nil col-prefix false (atom (.getOutput a)))))
 
 (defn right-join
   "A left join of b with a: b's rows in order, b's columns first."
   [a b a-keys b-keys & {:keys [col-prefix] :or {col-prefix ["1" "2"]}}]
-  (let [[a-keys b-keys] (join-args a b a-keys b-keys col-prefix)]
+  (let [[a b a-keys b-keys] (join-args a b a-keys b-keys col-prefix)]
     (JoinedDataFrame. b a b-keys a-keys nil nil 2 nil (vec (reverse col-prefix)) false (atom (.getOutput a)))))
 
 (defn outer-join
@@ -249,6 +254,8 @@
         (throw (OperationException. "Number of workers should be at least 1.")))
   (cond (> num-worker 8)
         (throw (OperationException. "Max number of worker nodes is 8.")))
+  (cond (not (or (nil? output-dir) (string? output-dir)))
+        (throw (TypeException. "Output path should be a string, or nil for none.")))
   ;; check if output-dir clashes with input file path
   (.checkInputPathClash this output-dir)
   ;; check which type of dataframe this is

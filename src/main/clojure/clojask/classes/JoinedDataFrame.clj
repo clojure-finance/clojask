@@ -1,4 +1,5 @@
 (ns clojask.classes.JoinedDataFrame
+  "Two dataframes and how to join them; compute does the work."
   (:require [clojure.set :as set]
             [clojask.classes.ColInfo]
             [clojask.classes.RowInfo]

@@ -49,17 +49,11 @@
           (recur [(apply opr res)] rest))))))
 
 (defn eval-res-ne
+  "eval-res, or nil where that throws."
   [row types formats operations index]
   (try
-    (let [opr-vec (get operations index)
-          vals (get-val row types (first opr-vec))]
-      (loop [res vals oprs (rest opr-vec)]
-        (if (= (count oprs) 0)
-          (first res)
-          (let [opr (first oprs)
-                rest (rest oprs)]
-            (recur [(apply opr res)] rest)))))
-    (catch Exception e nil)))
+    (eval-res row types formats operations index)
+    (catch Exception _ nil)))
 
 (defn filter-check
   [filters types row]
@@ -217,7 +211,7 @@
     (if (and (= 2 (count pair)) (fn? (first pair)) (string? (nth pair 1)))
       pair
       (if (and (= 1 (count pair)) (string? (first pair)))
-        [nil pair]
+        [nil (first pair)]
         (throw (Exception.))))
     (if (string? pair)
       [nil pair]

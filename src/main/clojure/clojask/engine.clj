@@ -126,9 +126,8 @@
       (throw (stage-error (str "run stage (" stage ")") e)))))
 
 (defn start-compute
-  "Compute df into dist, appending after
-   the header that DataFrame.compute may have written. Output is always in
-   input order."
+  "Compute df into dist, appending after the header that DataFrame.compute
+   may have written. Output is always in input order."
   [num-work batch-size df dist exception index melt out]
   (let [work (prepare "compute" #(row-worker df exception index true))]
     (run-stage "compute"
@@ -140,10 +139,9 @@
     "success"))
 
 (defn start-aggre-only
-  "Fold the rows that pass the
-   filters through aggre-func, pairs of a function and a position in
-   index, then append the result rows to dist. Rows are folded in input
-   order."
+  "Fold the rows that pass the filters, in input order, through aggre-func,
+   pairs of a function and a position in index, then append the result rows
+   to dist: the aggregates at the positions in select."
   [num-work batch-size df dist exception aggre-func index select out]
   (let [work (prepare "aggregate" #(row-worker df exception index false))
         memo (volatile! (vec (repeat (count aggre-func) start)))]
@@ -163,12 +161,12 @@
     "success"))
 
 (defn start-groupby
-  "Add every row that passes the
-   filters to the group of its key, keeping the columns at groupby-index,
-   formatted if format is true. dist is a clojask.groupby/Groups, or the path
-   of a directory (ending in a slash) to fill with one file per group, named
-   by the URL-safe Base64 of the key's EDN and holding one row of EDN per
-   line; clojure-backtesting's clojask-script reads those."
+  "Add every row that passes the filters to the group of its key, keeping the
+   columns at groupby-index, formatted if format is true. dist is a
+   clojask.groupby/Groups, or the path of a directory (ending in a slash) to
+   fill with one file per group, named by the URL-safe Base64 of the key's
+   EDN and holding one row of EDN per line; clojure-backtesting's
+   clojask-script reads those."
   [num-work batch-size df dist groupby-keys groupby-index exception & {:keys [format] :or {format false}}]
   (let [col-info (:col-info df)
         formatter (.getFormatter col-info)

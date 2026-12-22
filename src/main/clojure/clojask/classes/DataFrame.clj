@@ -58,7 +58,6 @@
   (groupby [a] "group the dataframe by the key(s)")
   (aggregate [a c b] "aggregate the group-by result by the function")
   (filter [cols predicate])
-  (computeTypeCheck [num-worker output-dir])
   (compute [^int num-worker ^String output-dir ^boolean exception ^boolean order select melt ifheader out])
   (computeGroupAggre [^int num-worker ^String output-dir ^boolean exception select ifheader out inmemory])
   (computeAggre [^int num-worker ^String output-dir ^boolean exception select ifheader out])
@@ -273,36 +272,25 @@
     (.setFormatter col-info format col)
     this)
 
-  (computeTypeCheck
-    [this num-worker output-dir]
-    (cond (not (= java.lang.String (type output-dir)))
-          (throw (TypeException. "Output directory should be a string.")))
-    (cond (not (integer? num-worker))
-          (throw (TypeException. "Number of workers should be an integer.")))
-    (if (> num-worker 8)
-      (throw (OperationException. "Max number of worker nodes is 8."))))
-
   (computeAggre
     [this ^int num-worker ^String output-dir ^boolean exception select ifheader out]
-    (.computeTypeCheck this num-worker output-dir)
     (let [aggre-keys (.getAggreFunc row-info)
           select (if (coll? select) select [select])
           select (if (= select [nil])
-                   (vec (take (count aggre-keys) (iterate inc 0)))
+                   (vec (range (count aggre-keys)))
                    (mapv (fn [key] (.indexOf (.getColNames this) key)) select))
-          aggre-func (u/gets aggre-keys (vec (apply sorted-set select)))
-          select (mapv (fn [num] (count (remove #(>= % num) select))) select)
-          index (vec (apply sorted-set (mapv #(nth % 1) aggre-func)))
-          shift-func (fn [pair]
-                       [(first pair) (let [num (nth pair 1)]
-                                       (.indexOf index num))])
-          aggre-func (mapv shift-func aggre-func)]
+          ;; the selected aggregates, each computed once
+          used (vec (distinct select))
+          aggre-func (u/gets aggre-keys used)
+          ;; the columns that they need
+          index (into [] (comp (map second) (distinct)) aggre-func)
+          aggre-func (mapv (fn [[func i]] [func (.indexOf index i)]) aggre-func)]
       (if (= ifheader true) (.printCol this output-dir select out))
-      (engine/start-aggre-only num-worker batch-size this output-dir exception aggre-func index select out)))
+      (engine/start-aggre-only num-worker batch-size this output-dir exception aggre-func index
+                               (mapv #(.indexOf used %) select) out)))
 
   (computeGroupAggre
     [this ^int num-worker ^String output-dir ^boolean exception select ifheader out inmemory]
-    (.computeTypeCheck this num-worker output-dir)
     (let [groupby-keys (.getGroupbyKeys row-info)
           aggre-keys (.getAggreFunc row-info)
           key-count (count groupby-keys)

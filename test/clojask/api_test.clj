@@ -94,6 +94,9 @@
       (is (thrown-with-msg? OperationException #"at least 1" (ck/compute df 0 nil)))
       (is (thrown-with-msg? OperationException #"Max number of worker nodes" (ck/compute df 9 nil))))))
 
+(deftest compute-validates-output-path
+  (is (thrown-with-msg? TypeException #"should be a string" (ck/compute (ck/dataframe input) 1 (io/file "out.csv")))))
+
 (deftest compute-rejects-unknown-select-names
   (let [a (ck/dataframe input)
         b (ck/dataframe input-b)]

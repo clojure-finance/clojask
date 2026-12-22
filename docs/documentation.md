@@ -32,6 +32,8 @@ Defines the dataframe and returns a `clojask.classes.DataFrame.DataFrame`
 | `input-directory`<br />or<br />`input-function` | String<br /><br />Function | Path of dataset file<br /><br />Source of the dataset | If `input-directory`, the output format is automatically set to correspond to the input format (can be modified by `:output` option during `compute`).<br />If `input-function` comes from `(fn [] (clojask-io.input.read-file ... :stat true :output true))`, the above functions are also supported.<br />If `input-function` is user-defined, the above functions are not available, but you can still change the output format by `:output` option of `compute` later<br />**How to define input-function?**<br />The `input-function` should be a function that returns **lazy** sequence of vectors that represents each row. "Lazy" here is necessary if the dataset is larger than memory. |
 | [`:if-header`]                                  | Boolean                    | If the dataset has column names as the first row      | By default `true`. If `false`, the default column names will be $Col\_i$, where $1\leq i\leq number \space of \space columns$. |
 
+**Quoted cells are not supported in text files:** every line is split at each separator, also inside quotes, so a row like `"Lee, Ann",HK` gets one cell too many and its cells end up in the wrong columns. For such a file, use an `input-function` that parses it with a CSV library such as `clojure.data.csv`, and an `:output` function in `compute` that quotes the cells.
+
 ```clojure
 ;; defines df as a dataframe from the Employee.csv file
 (def df (dataframe "resources/Employee.csv"))
@@ -442,6 +444,8 @@ Unlike `clojask.classes.DataFrame.DataFrame`, it only supports three operations:
   - `get-col-names`
   - `compute`
 
+A `group-by` or `aggregate` on either dataframe is ignored in the join, with a message.
+
 This means you cannot further apply complicated operations to a joined dataframe. An alternative is to first compute the result, then read it in as a new dataframe.
 
 ---
@@ -511,7 +515,7 @@ Compute the result. The pre-defined lazy operations will be executed in pipeline
 | `output path`       | String / `nil`                                               | The path of the output file                                  | The format follows the extension: csv, tsv, tab, txt and dat are written as text, `.xlsx` as an Excel workbook with one sheet, `Sheet1` (built in memory, so the output must fit in memory; `.xls` is rejected). If the path already exists, will overwrite the file.<br>If `nil`, will store the output in memory as a vector of vectors, which represent each row, with the header row first unless `:header false`. See [example](https://github.com/clojure-finance/clojask-examples/blob/main/src/clojask_examples/in_memory.clj). |
 | [`exception`]       | Boolean                                                      | Whether an exception during calculation will cause termination | By default `false`. Is useful for debugging or detecting empty fields |
 | [`order`]           | Boolean                                                      | Has no effect since 2.1                                      | Accepted so that existing calls keep working. Output rows are always in input order, except that group-by and outer joins write theirs group by group, in the order in which the groups first appear in the input. |
-| [`output`]          | Function                                                     | Specify how to output a row vector to the output file        | Takes two arguments.<br />`writer` java.io.BufferedWriter<br />`rows` clojure.lang.PersistentVector (rows) of clojure.lang.PersistentVector (each row) |
+| [`output`]          | Function                                                     | Specify how to output a row vector to the output file        | Takes two arguments.<br />`writer` java.io.BufferedWriter<br />`rows` clojure.lang.PersistentVector (rows) of clojure.lang.PersistentVector (each row)<br />By default the cells of a row are joined with the separator as they are, without quotes, so give your own function if a cell can contain the separator, a quote or a line break. |
 | [`select`]          | String / Collection of strings                               | Chooses columns to select for the operation                  | Can only specify either of select and exclude                |
 | [`exclude`]         | String / Collection of strings                               | Chooses columns to be excluded for the operation             | Can only specify either of select and exclude                |
 | [`header`]          | Boolean / collection of strings                              | The first row of the output file                             | By default `true`, the column names. `false` writes no header row. A collection replaces the column names and should have one name per output column. |

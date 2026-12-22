@@ -7,8 +7,8 @@
 
 (defn use-external-sort
   "Sort the CSV file at input into output with comp, a comparator over
-   parsed rows. The first row stays on top if header?. Temporary chunks go to a directory under .clojask/, deleted
-   at the end."
+   parsed rows. The first row stays on top if header?. Temporary chunks go
+   to a directory under .clojask/, deleted at the end."
   [input output comp header?]
   ;; clean the output file
   (with-open [wtr (io/writer output)]

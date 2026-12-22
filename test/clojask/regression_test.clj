@@ -441,3 +441,33 @@
              (ck/group-by [inc "v"]))]
     (is (= [["$13"]] (rows df)))
     (is (= [{"inc(v)" "$13"}] (ck/preview df 10 10 :format true)))))
+
+(deftest select-aggregates-of-a-whole-dataframe
+  (let [df #(doto (ck/dataframe (fn [] [["x" "y" "z"] ["1" "2" "3"] ["4" "5" "6"]]))
+              (ck/aggregate agg/max ["x" "y" "z"] ["mx" "my" "mz"]))]
+    (testing "the header names the selected columns, not the first ones"
+      (is (= [["mz"] ["6"]] (ck/compute (df) 1 nil :select ["mz"])))
+      (is (= [["mz" "mx"] ["6" "4"]] (ck/compute (df) 1 nil :select ["mz" "mx"])))
+      (is (= [["my" "mz"] ["5" "6"]] (ck/compute (df) 1 nil :exclude "mx"))))
+    (testing "a column selected twice"
+      (is (= [["mx" "mx" "my"] ["4" "4" "5"]] (ck/compute (df) 1 nil :select ["mx" "mx" "my"]))))))
+
+(deftest group-by-column-in-a-vector-of-its-own
+  (let [df (doto (ck/dataframe (fn [] [["a" "b"] ["1" "2"]]))
+             (ck/group-by [[str "a"] ["b"]]))]
+    (is (= [["str(a)" "b"] ["1" "2"]] (ck/compute df 1 nil)))))
+
+(deftest joins-ignore-group-by-and-aggregate
+  (let [a #(doto (ck/dataframe (fn [] [["k" "v"] ["1" "2"] ["3" "4"]]))
+             (ck/filter "v" (fn [v] (= v "2")))
+             (ck/group-by "k")
+             (ck/aggregate gb/count "v" "n"))
+        b #(ck/dataframe (fn [] [["k" "w"] ["1" "5"]]))]
+    (is (= [["1_k" "1_v" "2_k" "2_w"] ["1" "2" "1" "5"]]
+           (ck/compute (ck/left-join (a) (b) "k" "k") 1 nil)
+           (ck/compute (ck/inner-join (a) (b) "k" "k") 1 nil)))
+    (is (= [["1_k" "1_w" "2_k" "2_v"] ["1" "5" "1" "2"]]
+           (ck/compute (ck/inner-join (b) (a) "k" "k") 1 nil)))
+    (let [grouped (a)]
+      (ck/left-join grouped (b) "k" "k")
+      (is (= ["k" "n"] (ck/get-col-names grouped)) "the dataframe itself stays grouped"))))
