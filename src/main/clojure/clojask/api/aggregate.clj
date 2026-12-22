@@ -1,6 +1,7 @@
 (ns clojask.api.aggregate
-  (:refer-clojure :exclude [max min sum count]))
-"Contains implemented simple aggregation functions"
+  "Aggregation functions for a whole dataframe: reducers that take the
+   result so far, start before the first row, and the next value."
+  (:refer-clojure :exclude [max min count]))
 
 (def start)
 

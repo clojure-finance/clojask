@@ -194,25 +194,22 @@
     (str/join " & " types)))
 
 (defn check-duplicate-col
-  "Check for duplicated column names and return a column names list w/o duplicates"
+  "colNames with a number appended to each name that occurs more than once:
+   the smallest that makes it unique."
   [colNames]
-  (if (not= (count (distinct colNames)) (count colNames))
-    (do
-      (println "WARNING: Duplicated columns found")
-      (let [colNames-var (atom colNames)
-            duplicate-list (into (sorted-map) (clojure.core/filter #(> (last %) 1) (frequencies (deref colNames-var))))
-            counter (atom {})]
-        (doseq [duplicate-col duplicate-list]
-          (swap! counter assoc (first duplicate-col) (atom 0)))
-        (doseq [col colNames]
-          (if (contains? duplicate-list col)
-            (reset! colNames-var (map #(if (= % col)
-                                         (do
-                                           (swap! (get @counter col) inc)
-                                           (str % (deref (get @counter col))))
-                                         %) (deref colNames-var)))))
-        (deref colNames-var)))
-    colNames))
+  (let [occurs (frequencies colNames)]
+    (if (every? #(= 1 %) (vals occurs))
+      colNames
+      (do
+        (println "WARNING: Duplicated columns found")
+        (first
+         (reduce (fn [[names taken] col]
+                   (let [col (if (= 1 (occurs col))
+                               col
+                               (first (remove taken (map #(str col %) (iterate inc 1)))))]
+                     [(conj names col) (conj taken col)]))
+                 [[] (set colNames)]
+                 colNames))))))
 
 (defn proc-groupby-key-each
   [pair]
@@ -241,18 +238,7 @@
         nil))
     (catch Exception e nil)))
 
-(defn get-func-str
-  [func]
-  (let [func-str (str func)]
-    (str/replace (str/replace (subs func-str  0 (str/last-index-of func-str "@")) "$" "/") "_" "-")))
-
-(def encoder (Base64/getUrlEncoder))
-(def decoder (Base64/getUrlDecoder))
-
 (defn encode-str
-  [s]
-  (.encodeToString encoder (.getBytes s)))
-
-(defn decode-str
-  [s]
-  (String. (.decode decoder s)))
+  "The URL-safe Base64 of s."
+  [^String s]
+  (.encodeToString (Base64/getUrlEncoder) (.getBytes s "UTF-8")))

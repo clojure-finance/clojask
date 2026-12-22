@@ -1,7 +1,7 @@
 (ns clojask.api.gb-aggregate
+  "Aggregation functions for group-by: each takes a group's values."
   (:require [clojask.api.aggregate :as agg])
-  (:refer-clojure :exclude [max min sum count]))
-"Contains the implemented function for group-by aggregation functions"
+  (:refer-clojure :exclude [max min count]))
 
 ;; single row aggregation functions
 

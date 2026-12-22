@@ -5,7 +5,6 @@
   (:require [clojure.java.io :as io]
             [clojask.api.aggregate :refer [start]]
             [clojask.groupby :as groupby]
-            [clojask.join :as join]
             [clojask.utils :as u])
   (:import [com.clojask.exception ExecutionException]
            [java.util.concurrent ArrayBlockingQueue Callable ExecutorService
@@ -105,7 +104,7 @@
   "An open for run: the rows of df in batches of batch-size."
   [df batch-size]
   (fn []
-    (let [{:keys [data close]} ((.getFunc df) :map)]
+    (let [{:keys [data close]} ((.getFunc df))]
       {:data (partition-all batch-size data) :close close})))
 
 (defn- prepare
@@ -117,10 +116,12 @@
       (throw (stage-error (str "preparing stage (" stage ")") e)))))
 
 (defn- run-stage
-  "(f), with a failure tagged as the run stage of stage."
+  "(f), with a failure tagged as the run stage of stage. Group files hold
+   printed rows, so a *print-length* set at the REPL must not cut them."
   [stage f]
   (try
-    (f)
+    (binding [*print-length* nil *print-level* nil *print-readably* true]
+      (f))
     (catch Throwable e
       (throw (stage-error (str "run stage (" stage ")") e)))))
 
@@ -163,152 +164,101 @@
 
 (defn start-groupby
   "Add every row that passes the
-   filters to its group, a file under dist when dist is a directory path,
-   otherwise the in-memory MGroup dist."
+   filters to the group of its key, keeping the columns at groupby-index,
+   formatted if format is true. dist is a clojask.groupby/Groups, or the path
+   of a directory (ending in a slash) to fill with one file per group, named
+   by the URL-safe Base64 of the key's EDN and holding one row of EDN per
+   line; clojure-backtesting's clojask-script reads those."
   [num-work batch-size df dist groupby-keys groupby-index exception & {:keys [format] :or {format false}}]
   (let [col-info (:col-info df)
-        key-index (.getKeyIndex col-info)
         formatter (.getFormatter col-info)
-        work (prepare "groupby" #(row-worker df exception (range (count key-index)) false))]
+        work (prepare "groupby" #(row-worker df exception (range (count (.getKeyIndex col-info))) false))
+        add (if (string? dist)
+              (fn [key row] (groupby/append-row (str dist (u/encode-str (str (groupby/key-values key)))) row))
+              (fn [key row] (groupby/add-row dist key row)))]
     (run-stage "groupby"
                #(run num-work (row-batches df batch-size) work
                      (fn [rows]
                        (doseq [row rows]
-                         (groupby/output-groupby dist row groupby-keys key-index formatter groupby-index format)))))
+                         (add (groupby/group-key row groupby-keys)
+                              (if format
+                                (u/gets-format row groupby-index formatter)
+                                (u/gets row groupby-index)))))))
     "success"))
 
 (defn- group-worker
-  "The work on one group of a group-aggregate, {:file f :d key}: the
-   group's result rows, the formatted key followed by the aggregates and
-   reordered by index. f is a group file when source is a directory path,
-   else a key of the in-memory MGroup source."
-  [df aggre-funcs index formatters source]
-  (let [groupby-index (mapv #(nth % 1) (.getGroupbyKeys (:row-info df)))
+  "The work on one group of a group-aggregate, given its key: the group's
+   result rows, the formatted key followed by the aggregates and reordered
+   by index."
+  [df aggre-funcs index formatters groups]
+  (let [groupby-index (mapv second (.getGroupbyKeys (:row-info df)))
         key-format (u/formatters-by-position (.getFormatter (:col-info df)) groupby-index)
         key-index (range (count groupby-index))]
-    (fn [{:keys [file d]}]
-      (let [data (if (string? source) (groupby/read-csv-seq file) (.getKey source file))
-            pre (u/gets-format d key-index key-format)
-            cols (zipmap (range) (apply map vector data))
+    (fn [key]
+      (let [pre (u/gets-format (groupby/key-values key) key-index key-format)
+            cols (zipmap (range) (apply map vector (groupby/group-rows groups key)))
             res (reduce (fn [res [func i]]
                           (let [new (func (get cols i))
                                 new (if (coll? new) new [new])
-                                new (mapv (fn [v] (if-let [formatter (get formatters i)] (formatter v) (str v))) new)]
+                                new (mapv (or (get formatters i) str) new)]
                             (if (or (= res []) (= (count new) (count (peek res))))
                               (conj res new)
                               (throw (Exception. "aggregation result is not of the same length")))))
                         []
                         aggre-funcs)]
         (if (= res [])
-          [pre]
-          (mapv (fn [row] (u/gets (concat pre row) index)) (apply map vector res)))))))
-
-(defn- groups
-  "An open for run: one {:file f :d key} per group in source, an in-memory
-   MGroup or the path of a directory with group files."
-  [source]
-  (fn []
-    {:data (if (string? source)
-             (map (fn [file] {:file file :d (read-string (u/decode-str (.getName file)))})
-                  (rest (file-seq (io/file source))))
-             (map (fn [key] {:file key :d (read-string key)})
-                  (.getKeys source)))}))
+          [(u/gets pre index)]
+          (mapv (fn [row] (u/gets (into pre row) index)) (apply map vector res)))))))
 
 (defn start-aggre
-  "Aggregate every group in source, an in-memory MGroup or the path of a
-   directory with group files, on the pool and append the result rows to
-   dist, in the order the groups are listed."
-  [num-work batch-size df source dist exception aggre-func index formatter out]
-  (let [work (prepare "groupby aggregate" #(group-worker df aggre-func index formatter source))]
+  "Aggregate every group of groups on the pool and append the result rows
+   to dist, in the order of the groups."
+  [num-work df groups dist aggre-func index formatter out]
+  (let [work (prepare "groupby aggregate" #(group-worker df aggre-func index formatter groups))]
     (run-stage "groupby aggregate"
                #(with-open [wtr (io/writer dist :append true)]
-                  (run num-work (groups source) work
+                  (run num-work (fn [] {:data (groupby/group-keys groups)}) work
                        (fn [rows]
                          (out wtr rows)))))
     "success"))
 
 (defn start-join
-  "Join every row of a that passes the
-   filters to its matches in b, whose groups are in source, an in-memory
-   MGroup or the path of a directory with group files, and append the
-   result rows to dist in a's order."
-  [num-work batch-size a b source dist exception a-keys b-keys a-roll b-roll join-type limit a-index b-index b-format write-index out]
-  (let [a-map (.getKeyIndex (:col-info a))
-        work (prepare "join" #(row-worker a exception (range (count a-map)) false))
-        output-join (join/join-func join-type (or limit (fn [_ _] true)) source)
-        a-format (.getFormatter (:col-info a))
-        b-count (count (.getKeyIndex (:col-info b)))]
+  "Append to dist the rows that (joined row) returns for every row of a that
+   passes the filters, in a's order."
+  [num-work batch-size a dist exception joined out]
+  (let [work (prepare "join" #(row-worker a exception (range (count (.getKeyIndex (:col-info a)))) false))]
     (run-stage "join"
                #(with-open [wtr (io/writer dist :append true)]
                   (run num-work (row-batches a batch-size) work
                        (fn [rows]
                          (doseq [row rows]
-                           (output-join wtr row a-keys a-map b-keys b-count a-roll b-roll a-format b-format a-index b-index write-index out))))))
+                           (when-let [rows (seq (joined row))]
+                             (out wtr rows)))))))
     "success"))
 
-(defn- outer-a-worker
-  "The work on one group of a in an outer join: its rows crossed with the
-   rows of b's group with the same key, or followed by empty cells when b
-   has none, reordered by write-index. A group is a key of source-a when
-   the groups are in memory, else a file in the directory source-a; a b
-   group file that matched is deleted, so only b's unmatched groups remain."
-  [source-a source-b a-index b-index write-index]
-  (let [on-disk (string? source-a)
-        a-new (range (count a-index))
-        b-new (range (count b-index))
-        b-nil (repeat (count b-index) nil)]
-    (fn [group]
-      (let [a-data (map #(u/gets % a-new) (if on-disk (groupby/read-csv-seq group) (.getKey source-a group)))
-            b-group (if on-disk (str source-b (.getName (io/file group))) group)
-            b-data (when (if on-disk (.exists (io/file b-group)) (.exists source-b b-group))
-                     (let [rows (mapv #(u/gets % b-new) (if on-disk (groupby/read-csv-seq b-group) (.getKey source-b b-group)))]
-                       (when on-disk (io/delete-file b-group true))
-                       rows))]
-        (mapv #(u/gets % write-index)
-              (if b-data
-                (for [a-row a-data b-row b-data] (concat a-row b-row))
-                (map #(concat % b-nil) a-data)))))))
-
-(defn- outer-b-worker
-  "The work on one group of b that matched no group of a in an outer join:
-   its rows after empty cells for a, reordered by write-index."
-  [source-b a-index b-index write-index]
-  (let [b-new (range (count b-index))
-        a-nil (repeat (count a-index) nil)]
-    (fn [group]
-      (mapv (fn [row] (u/gets (concat a-nil (u/gets row b-new)) write-index))
-            (if (string? source-b) (groupby/read-csv-seq group) (.getKey source-b group))))))
-
-(defn- group-names
-  "The groups in source: the keys of an in-memory MGroup, or the paths of
-   the group files in a directory."
-  [source]
-  (if (string? source)
-    (map str (rest (file-seq (io/file source))))
-    (.getKeys source)))
-
 (defn start-outer
-  "Append to dist every group of a
-   joined to b's group with the same key, then every group of b that had
-   none. source-a and source-b hold the groups: in-memory MGroups, or the
-   paths of directories with group files."
-  [num-work batch-size a b source-a source-b dist exception a-index b-index a-format b-format write-index out]
-  (run-stage "outer join"
-             #(with-open [wtr (io/writer dist :append true)]
-                (let [sink (fn [rows] (out wtr rows))]
-                  ;; step 1: every group of a, with its matches in b
-                  (when-not (string? source-b)
-                    (doseq [key (.getKeys source-a)]
-                      (.delete source-b key)))
-                  (run num-work
-                       (fn [] {:data (group-names source-a)})
-                       (outer-a-worker source-a source-b a-index b-index write-index)
-                       sink)
-                  ;; step 2: the groups of b that had no match
-                  (when-not (string? source-b)
-                    (.final source-b))
-                  (run num-work
-                       (fn [] {:data (group-names source-b)})
-                       (outer-b-worker source-b a-index b-index write-index)
-                       sink))))
-  "success")
+  "Append to dist every group of a joined to b's group with the same key,
+   then every group of b that had none. The rows of a have a-count columns,
+   those of b b-count; a result row is both, reordered by write-index."
+  [num-work a-groups b-groups dist a-count b-count write-index out]
+  (let [a-nil [(vec (repeat a-count nil))]
+        b-nil [(vec (repeat b-count nil))]
+        joined (fn [a-rows b-rows]
+                 (vec (for [a-row a-rows b-row b-rows]
+                        (u/gets (into a-row b-row) write-index))))
+        in-a? (set (groupby/group-keys a-groups))]
+    (run-stage "outer join"
+               #(with-open [wtr (io/writer dist :append true)]
+                  (let [sink (fn [rows] (out wtr rows))]
+                    (run num-work
+                         (fn [] {:data (groupby/group-keys a-groups)})
+                         (fn [key]
+                           (joined (groupby/group-rows a-groups key)
+                                   (or (groupby/group-rows b-groups key) b-nil)))
+                         sink)
+                    (run num-work
+                         (fn [] {:data (remove in-a? (groupby/group-keys b-groups))})
+                         (fn [key]
+                           (joined a-nil (groupby/group-rows b-groups key)))
+                         sink))))
+    "success"))

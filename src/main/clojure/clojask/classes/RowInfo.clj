@@ -1,4 +1,5 @@
-(ns clojask.classes.RowInfo)
+(ns clojask.classes.RowInfo
+  "What compute does to the rows: filters, group-by keys, aggregations.")
 
 (definterface RowIntf
   (getFilters [])

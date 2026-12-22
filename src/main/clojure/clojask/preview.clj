@@ -1,6 +1,6 @@
 (ns clojask.preview
   (:require [clojask.utils :refer [eval-res filter-check]]
-            [clojask.groupby :refer [gen-groupby-filenames]]
+            [clojask.groupby :refer [group-key]]
             [clojask.api.aggregate :as aggre]))
 
 (defn preview
@@ -10,7 +10,7 @@
         formatters (.getFormatter (:col-info dataframe))
         index (.getColIndex dataframe)
         header (.getColNames dataframe)
-        src ((.getFunc dataframe) :map)
+        src ((.getFunc dataframe))
         csv-data (:data src)
         data (map zipmap (repeat [:id :d]) (map vector (iterate inc 0) csv-data))
         sample (take sample-size data)    ;; lazy source data (take sample size)
@@ -22,7 +22,6 @@
         no-groupby (= (.getGroupbyKeys (:row-info dataframe)) [])
         ;; group-by and aggregate address columns by index, so they get every column
         indices (if (and no-aggre no-groupby) index (range (count index-key)))
-        ;;
         preview-work-func (fn [seg]
                             (let [data (:d seg)]
                               (if (filter-check filters types data)
@@ -38,7 +37,6 @@
                               (fn [row]
                                 (:d row))) ;; the function body of output operation (take over the work in output node) without formatting
 
-        ;; ========== no need to change ===========
         compute-res (try
                       (loop [rows sample res (transient [])]     ;; the result of normal compute
                         (if (= rows []) ;; exceed sample size
@@ -71,28 +69,26 @@
             (mapv (fn [row-v] (zipmap keys row-v)) (apply map vector aggre-res))
             (throw (Exception. "aggregation result is not of the same length"))))
         ;; need to do groupby aggregate
-        (let [key-index (.getKeyIndex (:col-info dataframe))
-              index-key (.getIndexKey (.col-info dataframe))
-              groupby-keys (.getGroupbyKeys (:row-info dataframe))
+        (let [groupby-keys (.getGroupbyKeys (:row-info dataframe))
               groupby-res (loop [sample compute-res groupby {}]
                             (if-let [row (first sample)]
                               (let [res (rest sample)
-                                    key (gen-groupby-filenames nil row groupby-keys key-index formatters)]
+                                    key (group-key row groupby-keys)]
                                 (recur res (assoc groupby key (conj (or (get groupby key) []) row))))
                               groupby))
               aggre-funcs (.getAggreFunc (.row-info dataframe))
               ;; keys = column names
               keys (.getAggreColNames dataframe)
-              preview-aggre-func (fn [key v-of-v]
+              preview-aggre-func (fn [v-of-v]
                                    (let [data v-of-v
                                         ;; pre 
                                          pre (mapv #(let [func (first %)
-                                                          index (nth % 1)]
-                                                      (if func
-                                                        (func (nth (first v-of-v) index))
-                                                        (if formatting
-                                                          ((or (get formatters index) identity) (nth (first v-of-v) index))
-                                                          (nth (first v-of-v) index))))
+                                                          index (nth % 1)
+                                                          val (nth (first v-of-v) index)
+                                                          val (if func (func val) val)]
+                                                      (if-let [formatter (when formatting (get formatters index))]
+                                                        (formatter val)
+                                                        val))
                                                    groupby-keys)
                                          data-map (-> (iterate inc 0)
                                                       (zipmap (apply map vector data)))]
@@ -119,8 +115,5 @@
                                              (throw (Exception. "aggregation result is not of the same length"))))))))]
           (loop [groupby-res groupby-res aggre-res []]
             (if-let [key-vv (first groupby-res)]
-              (let [res (rest groupby-res)
-                    key (nth key-vv 0)
-                    vv (nth key-vv 1)]
-                (recur res (concat aggre-res (preview-aggre-func key vv))))
+              (recur (rest groupby-res) (concat aggre-res (preview-aggre-func (val key-vv))))
               (mapv (fn [row-v] (zipmap keys row-v)) aggre-res))))))))

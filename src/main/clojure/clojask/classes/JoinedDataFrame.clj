@@ -2,14 +2,13 @@
   (:require [clojure.set :as set]
             [clojask.classes.ColInfo]
             [clojask.classes.RowInfo]
-            [clojask.classes.DataStat]
-            [clojask.classes.MGroup]
             [clojask.classes.DataFrame]
             [clojask.engine :as engine]
+            [clojask.groupby :as groupby]
+            [clojask.join :as join]
             [clojure.java.io :as io]
-            [clojask.utils])
-  (:import [clojask.classes.MGroup MGroupJoin MGroupJoinOuter]
-           [clojask.classes.DataFrame GenDFIntf]))
+            [clojask.utils :as u])
+  (:import [clojask.classes.DataFrame GenDFIntf]))
 
 ;; ============= Below is the definition for the joineddataframe ================
 (definterface JDFIntf
@@ -48,10 +47,6 @@
       (if swapped
         (concat b-col-header a-col-header)
         (concat a-col-header b-col-header))))
-
-  (setOutput
-    [this output]
-    (reset! output-func output))
 
   (getOutput
     [this]
@@ -95,45 +90,32 @@
                    (mapv (fn [key] (.indexOf (.getColNames this) key)) select))
           internal (mapv joined-index select)
           a-index (vec (apply sorted-set (remove (fn [num] (>= num na)) internal)))
-          ;; a-write 
           b-index (mapv #(- % na) (apply sorted-set (remove (fn [num] (< num na)) internal)))
           b-index (if b-roll (vec (apply sorted-set (conj b-index b-roll))) b-index)
-          b-roll (if b-roll (count (remove #(>= % b-roll) b-index)) nil)
-          ;; b-write
-          a-format (clojask.utils/formatters-by-position (.getFormatter (.col-info a)) a-index)
-          b-format (clojask.utils/formatters-by-position (.getFormatter (.col-info b)) b-index)
-          write-index (mapv (fn [num] (count (remove #(>= % num) (concat a-index (mapv #(+ % na) b-index))))) internal)
-          ;; only an outer join groups a as well
-          source-a (cond (not= type 3) nil
-                         inmemory (MGroupJoinOuter. (transient {}) (transient {}) false)
-                         :else (clojask.utils/make-temp-dir))
-          source-b (cond (not inmemory) (clojask.utils/make-temp-dir)
-                         (= type 3) (MGroupJoinOuter. (transient {}) (transient {}) false)
-                         :else (MGroupJoin. (transient {}) (transient {}) (or (= 4 type) (= 5 type))))
-          group (fn [df & args] (apply engine/start-groupby num-worker (:batch-size df) df args))
-          join (fn [& args] (apply engine/start-join num-worker (:batch-size a) a args))
-          outer (fn [& args] (apply engine/start-outer num-worker (:batch-size a) a args))]
+          ;; from here on the position of the roll column in b-index
+          b-roll (if b-roll (.indexOf b-index b-roll) nil)
+          a-format (.getFormatter (.col-info a))
+          ;; b's rows are cut down to b-index before they are formatted
+          b-format (u/formatters-by-position (.getFormatter (.col-info b)) b-index)
+          ;; from the internal index of a column to its position in a joined row
+          kept (into a-index (map #(+ % na)) b-index)
+          write-index (mapv #(.indexOf kept %) internal)
+          b-groups (groupby/make-groups inmemory)
+          group-b (fn [format] (engine/start-groupby num-worker (:batch-size b) b b-groups b-keys b-index exception :format format))]
       (try
-       (if (= ifheader true) (.printCol this output-dir select out))
-       (cond
-         (or (= type 0) (= type 1) (= type 2)) ;; inner left right join
-         (do
-           (group b source-b b-keys b-index exception :format true)
-           (if inmemory (.final source-b))
-           (join b source-b output-dir exception a-keys b-keys a-roll b-roll type limit a-index (vec (take (count b-index) (iterate inc 0))) b-format write-index out))
-         (= type 3) ;; outer join
-         (do
-           (group a source-a a-keys a-index exception :format true)
-           (group b source-b b-keys b-index exception :format true)
-           (if inmemory (.final source-a))
-           (outer b source-a source-b output-dir exception a-index b-index a-format b-format write-index out))
-         (or (= type 4) (= type 5))  ;; rolling join
-         (do
-           (group b source-b b-keys b-index exception)
-           (if inmemory (.final source-b))
-           (join b source-b output-dir exception a-keys b-keys a-roll b-roll type limit a-index (vec (take (count b-index) (iterate inc 0))) b-format write-index out)))
-       (finally
-         ;; the group files only serve this compute
-         (when-not inmemory
-           (run! clojask.utils/delete-temp-dir (remove nil? [source-a source-b]))))))))
-
+        (if (= ifheader true) (.printCol this output-dir select out))
+        (if (= type 3) ;; outer join
+          (let [a-groups (groupby/make-groups inmemory)]
+            (try
+              (engine/start-groupby num-worker (:batch-size a) a a-groups a-keys a-index exception :format true)
+              (group-b true)
+              (engine/start-outer num-worker a-groups b-groups output-dir (count a-index) (count b-index) write-index out)
+              (finally
+                (groupby/delete-groups a-groups))))
+          (do
+            (group-b (nil? b-roll)) ;; a rolling join compares b's values before formatting them
+            (engine/start-join num-worker (:batch-size a) a output-dir exception
+                               (join/joined-rows type limit a-keys a-roll a-index a-format b-groups b-roll (count b-index) b-format write-index)
+                               out)))
+        (finally
+          (groupby/delete-groups b-groups))))))

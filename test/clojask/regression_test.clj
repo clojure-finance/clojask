@@ -6,6 +6,7 @@
             [clojask.dataframe :as ck]
             [clojask.api.aggregate :as agg]
             [clojask.api.gb-aggregate :as gb]
+            [clojask.extensions.bind :as bind]
             [clojask-io.input :refer [read-excel]])
   (:import [com.clojask.exception TypeException OperationException]))
 
@@ -344,3 +345,99 @@
         (doseq [file [dead live]]
           (io/delete-file file true)
           (io/delete-file (.getParentFile file) true))))))
+
+(defn- rows
+  "The rows that compute returns for df, without the header."
+  [df & opts]
+  (rest (apply ck/compute df 2 nil opts)))
+
+(deftest sort-leaves-files-alone-when-it-cannot-run
+  (let [path (out "sort-in.csv")
+        other (out "sort-other.csv")]
+    (spit path "a\n2\n1\n")
+    (spit other "precious")
+    (is (thrown? OperationException (ck/sort (ck/dataframe path) ["+" "a"] path)) "the output is the input")
+    (is (= ["a" "2" "1"] (lines path)))
+    (is (thrown? TypeException (ck/sort (ck/dataframe path) ["a"] other)) "no sort direction")
+    (is (thrown? OperationException (ck/sort (ck/dataframe (fn [] [["a"] ["1"]])) ["+" "a"] other)) "no input file")
+    (is (= ["precious"] (lines other)))))
+
+(deftest sort-without-header-sorts-the-first-row-too
+  (let [path (out "sort-no-header.csv")
+        sorted (out "sort-no-header-out.csv")]
+    (spit path "2\n3\n1\n")
+    (ck/sort (ck/dataframe path :if-header false) ["+" "Col_1"] sorted)
+    (is (= ["1" "2" "3"] (lines sorted)))))
+
+(deftest bound-dataframes-refuse-an-input-as-output
+  (let [[a b] (map out ["bind-a.csv" "bind-b.csv"])]
+    (spit a "a\n1\n")
+    (spit b "b\n2\n")
+    (doseq [bind [bind/cbind bind/cbind-csv bind/rbind bind/rbind-csv]
+            path [a b]]
+      (is (thrown? OperationException (ck/compute (bind a b) 1 path))))
+    (is (= [["1" "2"]] (rows (bind/cbind a b))))
+    (is (= [["1"] ["2"] ["1"]] (rows (bind/rbind-csv a b a))))))
+
+(deftest print-length-does-not-cut-group-files
+  (binding [*print-length* 2]
+    (is (= [["1" "x" "y" "1" "x" "y"]]
+           (rows (ck/left-join (ck/dataframe (fn [] [["a" "b" "c"] ["1" "x" "y"]]))
+                               (ck/dataframe (fn [] [["a" "b" "c"] ["1" "x" "y"]]))
+                               "a" "a"))))))
+
+(deftest group-keys-can-be-long-or-of-any-type
+  (let [long-key (apply str (repeat 300 "x"))
+        day (java.time.LocalDate/parse "2020-01-02")]
+    (doseq [in-memory [false true]]
+      (testing (str "in-memory " in-memory)
+        (is (= [[long-key "2"] ["XXG" "1"] ["xxa" "1"]]
+               (rows (doto (ck/dataframe (fn [] [["k"] [long-key] ["XXG"] [long-key] ["xxa"]]))
+                       (ck/group-by "k")
+                       (ck/aggregate gb/count "k" "n"))
+                     :in-memory in-memory))
+            "groups come in the order of their first rows")
+        (is (= [[(str day) "3"]]
+               (rows (doto (ck/dataframe (fn [] [["d" "v"] [(str day) "1"] [(str day) "2"]]))
+                       (ck/set-parser "d" #(java.time.LocalDate/parse %))
+                       (ck/set-formatter "d" str)
+                       (ck/set-type "v" "int")
+                       (ck/group-by "d")
+                       (ck/aggregate gb/sum "v" "sum"))
+                     :in-memory in-memory)))
+        (is (= [["NaN" "2"]]
+               (rows (doto (ck/dataframe (fn [] [["d"] ["NaN"] ["NaN"]]))
+                       (ck/set-type "d" "double")
+                       (ck/group-by "d")
+                       (ck/aggregate gb/count "d" "n"))
+                     :in-memory in-memory)))))))
+
+(deftest select-any-columns-of-a-group-by
+  (let [df #(doto (ck/dataframe (fn [] [["k" "j" "v"] ["a" "x" "1"] ["a" "x" "2"] ["b" "y" "3"]]))
+              (ck/group-by ["k" "j"])
+              (ck/aggregate gb/min "v" "lo")
+              (ck/aggregate gb/max "v" "hi"))]
+    (is (= [["a" "2"] ["b" "3"]] (rows (df) :select ["k" "hi"])))
+    (is (= [["2" "x" "1"] ["3" "y" "3"]] (rows (df) :select ["hi" "j" "lo"])))
+    (is (= [["x"] ["y"]] (rows (df) :select "j")))))
+
+(deftest join-formats-the-right-columns-after-delete-col
+  (doseq [in-memory [false true]]
+    (let [a (doto (ck/dataframe (fn [] [["k" "gone" "v"] ["1" "g" "5"]]))
+              (ck/set-formatter "v" #(str % "!"))
+              (ck/delete-col "gone"))
+          b (ck/dataframe (fn [] [["k" "w"] ["1" "4"]]))]
+      (is (= [["1" "5!" "1" "4"]] (rows (ck/left-join a b "k" "k") :in-memory in-memory)))
+      (is (= [["1" "5!" "1" "4"]] (rows (ck/rolling-join-forward a b "k" "k" "v" "w") :in-memory in-memory)))
+      (is (= [["1" "5!" "1" "4"]] (rows (ck/outer-join a b "k" "k") :in-memory in-memory))))))
+
+(deftest duplicate-column-names-become-unique
+  (is (= ["a2" "b" "a3" "a1"] (ck/get-col-names (ck/dataframe (fn [] [["a" "b" "a" "a1"] ["1" "2" "3" "4"]]))))))
+
+(deftest formatted-preview-agrees-with-compute-on-function-keys
+  (let [df (doto (ck/dataframe (fn [] [["v"] ["12"]]))
+             (ck/set-type "v" "int")
+             (ck/set-formatter "v" #(str "$" %))
+             (ck/group-by [inc "v"]))]
+    (is (= [["$13"]] (rows df)))
+    (is (= [{"inc(v)" "$13"}] (ck/preview df 10 10 :format true)))))

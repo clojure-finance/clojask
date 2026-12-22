@@ -1,22 +1,18 @@
 (ns clojask.classes.DataFrame
+  "The clojask lazy dataframe."
   (:require [clojask.classes.ColInfo]
             [clojask.classes.RowInfo]
-            [clojask.classes.DataStat]
-            [clojask.classes.MGroup]
             [clojure.java.io :as io]
             [clojask.utils :as u]
             [clojask.engine :as engine]
+            [clojask.groupby :as groupby]
             [clojask.sort :as sort]
             [clojure.string :as str]
             [clojask.preview :as preview])
   (:import [clojask.classes.ColInfo ColInfo]
            [clojask.classes.RowInfo RowInfo]
-           [clojask.classes.DataStat DataStat]
-           [clojask.classes.MGroup MGroup]
            [com.clojask.exception TypeException OperationException])
   (:refer-clojure :exclude [filter group-by sort]))
-
-"The clojask lazy dataframe"
 
 (def debug (atom false))
 
@@ -44,23 +40,18 @@
   (checkInputPathClash [path] "check if paths clashes with dataframes a/b input path")
   (getColNames [] "get the names of all the columns")
   (printCol [output-path selected-col out] "print column names to output file")
-  (setOutput [output])
   (getOutput [])
   (preview [sample-size output-size format] "quickly return a vector of maps about the resultant dataframe"))
 
 (definterface DFIntf
   (getPath [] "get input path of dataframe")
   (getFunc [] "get the input lazy function of the dataframe")
-  (checkOutputPath [output-path] "check if output path is of string type")
   (operate [operation colName] "operate an operation to column and replace in place")
   (operate [operation colName newCol] "operate an operation to column and add the result as new column")
   (setType [type colName] "types supported: int double string date")
   (setParser [parser col] "add the parser for a col which acts like setType")
-  (colDesc [] "get column description in ColInfo")
-  (colTypes [] "get column type in ColInfo")
   (getColIndex [] "get the indices of the output columns, in order (deleted ones left out)")
   (getAggreColNames [] "get column names if there is aggregate")
-  (getStat [] "get the statistics of the dataframe")
   (delCol [col-to-del] "delete one or more columns in the dataframe")
   (reorderCol [new-col-order] "reorder columns in the dataframe")
   (renameCol [old-col new-col] "rename columns in the dataframe")
@@ -78,39 +69,34 @@
   (rollback [] "rollback the history of ColInfo and RowInfo")
   (commit [] "commit the change"))
 
-;; each dataframe can have a delayed object
 (defrecord DataFrame
-           [^String path ;; can be nil
-            func
+           [^String path ;; nil unless there is one input file
+            paths ;; of every input file known, for checkInputPathClash
+            func ;; opens the input: {:data rows :close f or nil}
             ^Integer batch-size
             ^ColInfo col-info
             ^RowInfo row-info
-            ^DataStat stat
+            size ;; of the input in bytes, nil if unknown
             output-func
-            ^Boolean have-col]
+            ^Boolean if-header]
 
   GenDFIntf
 
   (checkInputPathClash
     [this path]
-    ;; A dataframe read from a function has no path, and an in-memory
+    ;; A dataframe read from a function may have no paths, and an in-memory
     ;; compute has no output path; neither can clash.
-    (let [same? (try
-                  (and (.getPath this)
-                       path
-                       (= (.getCanonicalPath (io/file (.getPath this)))
-                          (.getCanonicalPath (io/file path))))
-                  (catch Exception e false))]
-      (when same?
+    (let [same? (fn [input]
+                  (try
+                    (= (.getCanonicalPath (io/file input))
+                       (.getCanonicalPath (io/file path)))
+                    (catch Exception _ false)))]
+      (when (and path (some same? paths))
         (throw (OperationException. "Output path should be different from input path of dataframe argument.")))))
 
   (getOutput
     [this]
     (deref output-func))
-
-  (setOutput
-    [this output]
-    (reset! output-func output))
 
   (getColNames
     [this]
@@ -145,10 +131,7 @@
       (assert (or (= (count select) (count index)) (= select [nil])) "Must select existing columns; get-col-names lists them.")
       ;; printCol takes positions in getColNames, which lists the view
       (if (= ifheader true) (.printCol this output-dir (mapv #(.indexOf view %) index) out))
-      (let [res (engine/start-compute num-worker batch-size this output-dir exception index melt out)]
-        (if (= res "success")
-          "success"
-          "failed"))))
+      (engine/start-compute num-worker batch-size this output-dir exception index melt out)))
 
   DFIntf
 
@@ -159,11 +142,6 @@
   (getFunc
     [this]
     func)
-
-  (checkOutputPath
-    [this output-path]
-    (cond (not (= java.lang.String (type output-path)))
-          (throw (TypeException. "Output path should be a string."))))
 
   (operate ;; has assert
     [this operation colName]
@@ -215,32 +193,17 @@
         this
         (throw (OperationException. "filter")))))
 
-  (colDesc
-    [this]
-    (.getDesc col-info))
-
-  (colTypes
-    [this]
-    (.getType col-info))
-
   (getColIndex
     [this]
     (.getView (:col-info this)))
 
-  (getStat
-    [this]
-    (:stat this))
-
   (getAggreColNames  ;; called by getColNames and preview
     [this]
     (let [index-key (.getIndexKey (.col-info this))
-          groupby-key-index (.getGroupbyKeys (:row-info this))
           groupby-keys (.getGroupbyKeys (:row-info this))
           groupby-keys-value (vec (map #(if (nth % 0)
                                           (str (groupby-fn-name (nth % 0)) "(" (index-key (nth % 1)) ")")
                                           (index-key (nth % 1))) groupby-keys))
-        ;; Deprecated
-        ;groupby-keys (vec (map (.getIndexKey (.col-info this)) (vec (map #(last %) groupby-key-index))))
           aggre-new-keys (.getAggreNewKeys (:row-info this))]
       (concat groupby-keys-value aggre-new-keys)))
 
@@ -333,48 +296,38 @@
           shift-func (fn [pair]
                        [(first pair) (let [num (nth pair 1)]
                                        (.indexOf index num))])
-          aggre-func (mapv shift-func aggre-func)
-          tmp (if (= ifheader true) (.printCol this output-dir select out))
-          res (engine/start-aggre-only num-worker batch-size this output-dir exception aggre-func index select out)]
-      (if (= res "success")
-        "success"
-        "failed")))
+          aggre-func (mapv shift-func aggre-func)]
+      (if (= ifheader true) (.printCol this output-dir select out))
+      (engine/start-aggre-only num-worker batch-size this output-dir exception aggre-func index select out)))
 
   (computeGroupAggre
     [this ^int num-worker ^String output-dir ^boolean exception select ifheader out inmemory]
     (.computeTypeCheck this num-worker output-dir)
-    (let [source (if inmemory (MGroup. (transient {})) (u/make-temp-dir))]
+    (let [groupby-keys (.getGroupbyKeys row-info)
+          aggre-keys (.getAggreFunc row-info)
+          key-count (count groupby-keys)
+          select (if (coll? select) select [select])
+          select (if (= select [nil])
+                   (vec (range (+ key-count (count aggre-keys))))
+                   (mapv (fn [key] (.indexOf (.getColNames this) key)) select))
+          ;; the selected aggregates, which follow the keys in a result row
+          data-index (into [] (comp (remove #(< % key-count)) (distinct)) select)
+          index (mapv #(if (< % key-count) % (+ key-count (.indexOf data-index %))) select)
+          aggre-func (mapv #(nth aggre-keys (- % key-count)) data-index)
+          ;; the columns to keep in the groups
+          groupby-index (vec (into (sorted-set) (map second) aggre-func))
+          aggre-func (mapv (fn [[func i]] [func (.indexOf groupby-index i)]) aggre-func)
+          formatter (u/formatters-by-position (.getFormatter col-info) groupby-index)
+          groups (groupby/make-groups inmemory)]
       (try
-       (let [groupby-keys (.getGroupbyKeys row-info)
-             aggre-keys (.getAggreFunc row-info)
-             select (if (coll? select) select [select])
-             select (if (= select [nil])
-                      (vec (take (+ (count groupby-keys) (count aggre-keys)) (iterate inc 0)))
-                      (mapv (fn [key] (.indexOf (.getColNames this) key)) select))
-             data-index (mapv #(- % (count groupby-keys)) (remove #(< % (count groupby-keys)) select))
-             groupby-index (vec (apply sorted-set (mapv #(nth % 1) (concat groupby-keys (u/gets aggre-keys data-index)))))
-             res (engine/start-groupby
-                  num-worker batch-size this source groupby-keys groupby-index exception)]
-         (if (= aggre-keys [])
-           (println (str "Since the dataframe is only grouped by but not aggregated, the result will be the same as to choose the distinct values of "
-                         "the groupby keys.")))
-         (if (= ifheader true) (.printCol this output-dir select out))
-         (if (= res "success")
-           (let [shift-func (fn [pair]
-                              [(first pair) (let [index (nth pair 1)]
-                                              (.indexOf groupby-index index))])
-                 aggre-func (mapv shift-func (u/gets aggre-keys data-index))
-                 formatter (.getFormatter (.col-info this))
-                 formatter (u/formatters-by-position formatter groupby-index)]
-             (if inmemory (.final source))
-             (if (= "success" (engine/start-aggre
-                               num-worker batch-size this source output-dir exception aggre-func select formatter out))
-               "success"
-               (throw (OperationException. "Error when aggregating."))))
-           (throw (OperationException. "Error when grouping by."))))
+        (engine/start-groupby num-worker batch-size this groups groupby-keys groupby-index exception)
+        (if (= aggre-keys [])
+          (println (str "Since the dataframe is only grouped by but not aggregated, the result will be the same as to choose the distinct values of "
+                        "the groupby keys.")))
+        (if (= ifheader true) (.printCol this output-dir select out))
+        (engine/start-aggre num-worker this groups output-dir aggre-func index formatter out)
         (finally
-          ;; the group files only serve this compute
-          (if (not inmemory) (u/delete-temp-dir source))))))
+          (groupby/delete-groups groups)))))
 
   (sort
     [this list output-dir]
@@ -391,6 +344,9 @@
                                                   (recur res true)
                                                   false)))))))
           (throw (TypeException. "The order list is not in the correct format.")))
+    (when (nil? path)
+      (throw (OperationException. "sort works on the input file, so the dataframe must be read from one.")))
+    (u/init-file output-dir)
     (let [;; a and b are two rows
           clojask-compare
           (fn [a b]
@@ -407,7 +363,7 @@
                     (if (= _ "+")
                       (recur res true +)
                       (recur res true -)))))))]
-      (sort/use-external-sort path output-dir clojask-compare)))
+      (sort/use-external-sort path output-dir clojask-compare if-header)))
 
   (previewDF
     [this]

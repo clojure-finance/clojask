@@ -2,7 +2,6 @@
   (:require clojask-io.core
             [clojask-io.input :refer [read-file read-excel]]
             [clojask-io.output :as output]
-            [clojask.classes.DataStat :refer [compute-stat]]
             [clojask.classes.ColInfo]
             [clojask.classes.RowInfo]
             [clojask.classes.DataFrame]
@@ -74,64 +73,35 @@
   (vec (map #(str "Col_" %) (range 1 (+ col-count 1)))))
 
 (defn dataframe
+  "A dataframe over path: the path of a dataset file, or a function that
+   returns the rows, either as a sequence or as a map like clojask-io's
+   read-file (:clojask-io true, :data, and optionally :path, :paths, :size,
+   :output and :close)."
   [path & {:keys [if-header] :or {if-header true}}]
   (try
-    (if (fn? path)
-      ;; probe is realized once: header row, :path, :output, then closed
-      (let [probe (path)]
-        ;; if the input is the clojask-io.input
-        (if (:clojask-io probe)
-          (let [io-func path
-                read-func (fn [] (:data (io-func)))
-                colNames (u/check-duplicate-col (if if-header (doall (first (:data probe))) (generate-col (count (first (:data probe))))))
-                col-info (ColInfo. (doall (map keyword colNames)) {} {} {} {} {} {} {})
-                row-info (RowInfo. [] [] [] [] {})
-                stat (compute-stat path (fn [] probe))
-                ;; arity 1 exposes {:data ... :close ...} so partial consumers
-                ;; (preview / errorPredetect) can close the reader they abandon
-                func (if if-header
-                       (fn ([] (rest (read-func)))
-                         ([_] (let [res (io-func)] {:data (rest (:data res)) :close (:close res)})))
-                       (fn ([] (read-func))
-                         ([_] (let [res (io-func)] {:data (:data res) :close (:close res)}))))
-                output-func (or (:output probe) (fn [wtr rows] (doseq [msg rows] (.write wtr (str (str/join "," msg) "\n")))))]
-            (.init col-info colNames)
-            (when-let [close (:close probe)] (close))
-            (DataFrame. (:path probe) func 300 col-info row-info stat (atom output-func) if-header))
-          ;; if the is the lazy seq function
-          (let [headers (first probe)
-                colNames (u/check-duplicate-col (if if-header headers (generate-col (count headers))))
-                col-info (ColInfo. (doall (map keyword colNames)) {} {} {} {} {} {} {})
-                row-info (RowInfo. [] [] [] [] {})
-                stat (compute-stat path)
-                func (if if-header
-                       (fn ([] (rest (path)))
-                         ([_] {:data (rest (path))}))
-                       (fn ([] (path))
-                         ([_] {:data (path)})))]
-            (.init col-info colNames)
-            (DataFrame. nil func 300 col-info row-info stat (atom (fn [wtr rows] (doseq [msg rows] (.write wtr (str (str/join "," msg) "\n"))))) if-header))))
-      ;; if the input is the path string
-      (let [io-func (fn [] (read-file path :stat true :output true))
-            probe (io-func)
-            read-func (fn [] (:data (io-func)))
-            colNames (u/check-duplicate-col (if if-header (doall (first (:data probe))) (generate-col (count (first (:data probe))))))
-            col-info (ColInfo. (doall (map keyword colNames)) {} {} {} {} {} {} {})
-            row-info (RowInfo. [] [] [] [] {})
-            stat (compute-stat path (fn [] probe))
-            func (if if-header
-                   (fn ([] (rest (read-func)))
-                     ([_] (let [res (io-func)] {:data (rest (:data res)) :close (:close res)})))
-                   (fn ([] (read-func))
-                     ([_] (let [res (io-func)] {:data (:data res) :close (:close res)}))))
-            output-func (or (:output probe) (fn [wtr rows] (doseq [msg rows] (.write wtr (str (str/join "," msg) "\n")))))]
-        (.init col-info colNames)
-        (when-let [close (:close probe)] (close))
-        (DataFrame. path func 300 col-info row-info stat (atom output-func) if-header)))
+    (let [source (if (fn? path) path (fn [] (read-file path :stat true :output true)))
+          open (fn []
+                 (let [res (source)]
+                   (if (:clojask-io res) res {:data res})))
+          ;; opened once for the header row, :path, :size and :output, then closed
+          probe (open)
+          first-row (doall (first (:data probe)))
+          col-names (u/check-duplicate-col (if if-header first-row (generate-col (count first-row))))
+          col-info (ColInfo. [] {} {} {} {} {} nil {})
+          ;; {:data rows :close f}, so that a consumer that stops early, such
+          ;; as preview, can close the reader it abandons
+          func (fn []
+                 (let [{:keys [data close]} (open)]
+                   {:data (if if-header (rest data) data) :close close}))
+          output-func (or (:output probe)
+                          (fn [wtr rows] (doseq [row rows] (.write wtr (str (str/join "," row) "\n")))))
+          path (if (fn? path) (:path probe) path)]
+      (.init col-info col-names)
+      (when-let [close (:close probe)] (close))
+      (DataFrame. path (or (:paths probe) (when path [path])) func 300 col-info (RowInfo. [] [] [] [] {})
+                  (:size probe) (atom output-func) if-header))
     (catch Exception e
-      (do
-        (throw (TypeException. "Error in initializing the dataframe." e))
-        nil))))
+      (throw (TypeException. "Error in initializing the dataframe." e)))))
 
 (defn filter
   [this cols predicate]
@@ -200,124 +170,75 @@
     (.errorPredetect this "invalid arguments passed to rename-col function")
   result))
 
+(defn- join-args
+  "Check the arguments that every join takes. Returns a-keys and b-keys as
+   [function column-index] pairs."
+  [a b a-keys b-keys col-prefix]
+  (when-not (and (instance? DataFrame a) (instance? DataFrame b))
+    (throw (TypeException. "First two arguments should be Clojask dataframes.")))
+  (let [indexed (fn [df keys]
+                  (mapv (fn [[func col]] [func (get (.getKeyIndex (:col-info df)) col)])
+                        (u/proc-groupby-key keys)))
+        a-keys (indexed a a-keys)
+        b-keys (indexed b b-keys)]
+    (when-not (= (count a-keys) (count b-keys))
+      (throw (TypeException. "The length of left keys and right keys should be equal.")))
+    (when-not (= (count col-prefix) 2)
+      (throw (TypeException. "The length of col-prefix should be equal to 2.")))
+    (when (some nil? (map second (concat a-keys b-keys)))
+      (throw (TypeException. "Input includes non-existent column name(s).")))
+    (when (some (fn [df] (or (not= (.getAggreFunc (:row-info df)) []) (not= (.getGroupbyKeys (:row-info df)) []))) [a b])
+      (println "The groupby and aggregation operations of the dataframes will be ignored."))
+    [a-keys b-keys]))
+
+(defn- symmetric-join
+  "An inner (type 1) or outer (type 3) join, which groups the smaller
+   dataframe: record b. swapped says that this is the caller's first."
+  [type a b a-keys b-keys col-prefix]
+  (let [[a-keys b-keys] (join-args a b a-keys b-keys col-prefix)
+        output (atom (.getOutput a))]
+    (if (>= (compare (:size a) (:size b)) 0)
+      (JoinedDataFrame. a b a-keys b-keys nil nil type nil col-prefix false output)
+      (JoinedDataFrame. b a b-keys a-keys nil nil type nil (vec (reverse col-prefix)) true output))))
+
+(defn- rolling-join
+  "A forward (type 4) or backward (type 5) rolling join."
+  [type a b a-keys b-keys a-roll b-roll col-prefix limit]
+  (when-not (and (string? a-roll) (string? b-roll))
+    (throw (TypeException. "Rolling keys should be strings")))
+  (let [[a-keys b-keys] (join-args a b a-keys b-keys col-prefix)
+        a-roll (get (.getKeyIndex (:col-info a)) a-roll)
+        b-roll (get (.getKeyIndex (:col-info b)) b-roll)]
+    (when-not (and a-roll b-roll)
+      (throw (TypeException. "Rolling keys include non-existent column name(s).")))
+    (JoinedDataFrame. a b a-keys b-keys a-roll b-roll type limit col-prefix false (atom (.getOutput a)))))
+
 (defn inner-join
   [a b a-keys b-keys & {:keys [col-prefix] :or {col-prefix ["1" "2"]}}]
-  (let [a-keys (u/proc-groupby-key a-keys)
-        b-keys (u/proc-groupby-key b-keys)
-        a-keys (mapv (fn [_] [(nth _ 0) (get (.getKeyIndex (.col-info a)) (nth _ 1))]) a-keys)
-        b-keys (mapv (fn [_] [(nth _ 0) (get (.getKeyIndex (.col-info b)) (nth _ 1))]) b-keys)]
-    (cond (not (and (= (type a) clojask.classes.DataFrame.DataFrame) (= (type b) clojask.classes.DataFrame.DataFrame))) 
-      (throw (TypeException. "First two arguments should be Clojask dataframes.")))
-    (cond (or (not= (.getAggreFunc (:row-info a)) []) (not= (.getGroupbyKeys (:row-info a)) []) (not= (.getAggreFunc (:row-info b)) []) (not= (.getGroupbyKeys (:row-info b)) []))
-          (println "The groupby and aggregation operations of the dataframes will be ignored."))
-    (cond (not (= (count a-keys) (count b-keys))) 
-      (throw (TypeException. "The length of left keys and right keys should be equal.")))
-    (cond (some nil? (map second (concat a-keys b-keys))) 
-      (throw (TypeException. "Input includes non-existent column name(s).")))
-    (let [size-a (.getSize (:stat a))
-          size-b (.getSize (:stat b))]
-      (if (>= (compare size-a size-b) 0)
-        (JoinedDataFrame. a b a-keys b-keys nil nil 1 nil col-prefix false (atom (.getOutput a)))
-        (JoinedDataFrame. b a b-keys a-keys nil nil 1 nil [(nth col-prefix 1) (nth col-prefix 0)] true (atom (.getOutput a)))))))
+  (symmetric-join 1 a b a-keys b-keys col-prefix))
 
 (defn left-join
   [a b a-keys b-keys & {:keys [col-prefix] :or {col-prefix ["1" "2"]}}]
-  (let [a-keys (u/proc-groupby-key a-keys)
-        b-keys (u/proc-groupby-key b-keys)
-        a-keys (mapv (fn [_] [(nth _ 0) (get (.getKeyIndex (.col-info a)) (nth _ 1))]) a-keys)
-        b-keys (mapv (fn [_] [(nth _ 0) (get (.getKeyIndex (.col-info b)) (nth _ 1))]) b-keys)]
-    (cond (not (and (= (type a) clojask.classes.DataFrame.DataFrame) (= (type b) clojask.classes.DataFrame.DataFrame))) 
-      (throw (TypeException. "First two arguments should be Clojask dataframes.")))
-    (cond (or (not= (.getAggreFunc (:row-info a)) []) (not= (.getGroupbyKeys (:row-info a)) []) (not= (.getAggreFunc (:row-info b)) []) (not= (.getGroupbyKeys (:row-info b)) []))
-          (println "The groupby and aggregation operations of the dataframes will be ignored."))
-    (cond (not (= (count a-keys) (count b-keys))) 
-      (throw (TypeException. "The length of left keys and right keys should be equal.")))
-    (cond (not (= (count col-prefix) 2)) 
-      (throw (TypeException. "The length of col-prefix should be equal to 2.")))
-    (cond (some nil? (map second (concat a-keys b-keys))) 
-      (throw (TypeException. "Input includes non-existent column name(s).")))
+  (let [[a-keys b-keys] (join-args a b a-keys b-keys col-prefix)]
     (JoinedDataFrame. a b a-keys b-keys nil nil 2 nil col-prefix false (atom (.getOutput a)))))
 
 (defn right-join
+  "A left join of b with a: b's rows in order, b's columns first."
   [a b a-keys b-keys & {:keys [col-prefix] :or {col-prefix ["1" "2"]}}]
-  (let [a-keys (u/proc-groupby-key a-keys)
-        b-keys (u/proc-groupby-key b-keys)
-        a-keys (mapv (fn [_] [(nth _ 0) (get (.getKeyIndex (.col-info a)) (nth _ 1))]) a-keys)
-        b-keys (mapv (fn [_] [(nth _ 0) (get (.getKeyIndex (.col-info b)) (nth _ 1))]) b-keys)]
-    (cond (not (and (= (type a) clojask.classes.DataFrame.DataFrame) (= (type b) clojask.classes.DataFrame.DataFrame)))
-          (throw (TypeException. "First two arguments should be Clojask dataframes.")))
-    (cond (or (not= (.getAggreFunc (:row-info a)) []) (not= (.getGroupbyKeys (:row-info a)) []) (not= (.getAggreFunc (:row-info b)) []) (not= (.getGroupbyKeys (:row-info b)) []))
-          (println "The groupby and aggregation operations of the dataframes will be ignored."))
-    (cond (not (= (count a-keys) (count b-keys)))
-          (throw (TypeException. "The length of left keys and right keys should be equal.")))
-    (cond (some nil? (map second (concat a-keys b-keys)))
-          (throw (TypeException. "Input includes non-existent column name(s).")))
-    (JoinedDataFrame. b a b-keys a-keys nil nil 2 nil [(nth col-prefix 1) (nth col-prefix 0)] false (atom (.getOutput a)))))
+  (let [[a-keys b-keys] (join-args a b a-keys b-keys col-prefix)]
+    (JoinedDataFrame. b a b-keys a-keys nil nil 2 nil (vec (reverse col-prefix)) false (atom (.getOutput a)))))
 
 (defn outer-join
   [a b a-keys b-keys & {:keys [col-prefix] :or {col-prefix ["1" "2"]}}]
-  (let [a-keys (u/proc-groupby-key a-keys)
-        b-keys (u/proc-groupby-key b-keys)
-        a-keys (mapv (fn [_] [(nth _ 0) (get (.getKeyIndex (.col-info a)) (nth _ 1))]) a-keys)
-        b-keys (mapv (fn [_] [(nth _ 0) (get (.getKeyIndex (.col-info b)) (nth _ 1))]) b-keys)]
-    (cond (not (and (= (type a) clojask.classes.DataFrame.DataFrame) (= (type b) clojask.classes.DataFrame.DataFrame)))
-          (throw (TypeException. "First two arguments should be Clojask dataframes.")))
-    (cond (or (not= (.getAggreFunc (:row-info a)) []) (not= (.getGroupbyKeys (:row-info a)) []) (not= (.getAggreFunc (:row-info b)) []) (not= (.getGroupbyKeys (:row-info b)) []))
-          (println "The groupby and aggregation operations of the dataframes will be ignored."))
-    (cond (not (= (count a-keys) (count b-keys)))
-          (throw (TypeException. "The length of left keys and right keys should be equal.")))
-    (cond (some nil? (map second (concat a-keys b-keys)))
-          (throw (TypeException. "Input includes non-existent column name(s).")))
-    (let [size-a (.getSize (:stat a))
-          size-b (.getSize (:stat b))]
-      (if (>= (compare size-a size-b) 0)
-        (JoinedDataFrame. a b a-keys b-keys nil nil 3 nil col-prefix false (atom (.getOutput a)))
-        (JoinedDataFrame. b a b-keys a-keys nil nil 3 nil [(nth col-prefix 1) (nth col-prefix 0)] true (atom (.getOutput a)))))))
+  (symmetric-join 3 a b a-keys b-keys col-prefix))
 
 (defn rolling-join-forward
   [a b a-keys b-keys a-roll b-roll & {:keys [col-prefix limit] :or {col-prefix ["1" "2"] limit nil}}]
-  (let [a-keys (u/proc-groupby-key a-keys)
-        b-keys (u/proc-groupby-key b-keys)
-        a-keys (mapv (fn [_] [(nth _ 0) (get (.getKeyIndex (.col-info a)) (nth _ 1))]) a-keys)
-        b-keys (mapv (fn [_] [(nth _ 0) (get (.getKeyIndex (.col-info b)) (nth _ 1))]) b-keys)]
-    (cond (not (and (= (type a-roll) java.lang.String) (= (type b-roll) java.lang.String)))
-          (throw (TypeException. "Rolling keys should be strings")))
-    (cond (not (and (= (type a) clojask.classes.DataFrame.DataFrame) (= (type b) clojask.classes.DataFrame.DataFrame)))
-          (throw (TypeException. "First two arguments should be Clojask dataframes.")))
-    (cond (not (= (count a-keys) (count b-keys)))
-          (throw (TypeException. "The length of left keys and right keys should be equal.")))
-    (cond (some nil? (map second (concat a-keys b-keys)))
-          (throw (TypeException. "Input includes non-existent column name(s).")))
-    (cond (or (not= (.getAggreFunc (:row-info a)) []) (not= (.getGroupbyKeys (:row-info a)) []) (not= (.getAggreFunc (:row-info b)) []) (not= (.getGroupbyKeys (:row-info b)) []))
-          (println "The groupby and aggregation operations of the dataframes will be ignored."))
-    (let [[a-roll b-roll] [(get (.getKeyIndex (:col-info a)) a-roll) (get (.getKeyIndex (:col-info b)) b-roll)]]
-      (do
-        (cond (not (and (not= a-roll nil) (not= b-roll nil)))
-              (throw (TypeException. "Rolling keys include non-existent column name(s).")))
-        (JoinedDataFrame. a b a-keys b-keys a-roll b-roll 4 limit col-prefix false (atom (.getOutput a)))))))
+  (rolling-join 4 a b a-keys b-keys a-roll b-roll col-prefix limit))
 
-;; all of the code is the same as above except for the last line
 (defn rolling-join-backward
   [a b a-keys b-keys a-roll b-roll & {:keys [col-prefix limit] :or {col-prefix ["1" "2"] limit nil}}]
-  (let [a-keys (u/proc-groupby-key a-keys)
-        b-keys (u/proc-groupby-key b-keys)
-        a-keys (mapv (fn [_] [(nth _ 0) (get (.getKeyIndex (.col-info a)) (nth _ 1))]) a-keys)
-        b-keys (mapv (fn [_] [(nth _ 0) (get (.getKeyIndex (.col-info b)) (nth _ 1))]) b-keys)]
-    (cond (not (and (= (type a-roll) java.lang.String) (= (type b-roll) java.lang.String)))
-          (throw (TypeException. "Rolling keys should be strings")))
-    (cond (not (and (= (type a) clojask.classes.DataFrame.DataFrame) (= (type b) clojask.classes.DataFrame.DataFrame)))
-          (throw (TypeException. "First two arguments should be Clojask dataframes.")))
-    (cond (or (not= (.getAggreFunc (:row-info a)) []) (not= (.getGroupbyKeys (:row-info a)) []) (not= (.getAggreFunc (:row-info b)) []) (not= (.getGroupbyKeys (:row-info b)) []))
-          (println "The groupby and aggregation operations of the dataframes will be ignored."))
-    (cond (not (= (count a-keys) (count b-keys)))
-          (throw (TypeException. "The length of left keys and right keys should be equal.")))
-    (cond (some nil? (map second (concat a-keys b-keys)))
-          (throw (TypeException. "Input includes non-existent column name(s).")))
-    (let [[a-roll b-roll] [(get (.getKeyIndex (:col-info a)) a-roll) (get (.getKeyIndex (:col-info b)) b-roll)]]
-      (do
-        (cond (not (and (not= a-roll nil) (not= b-roll nil)))
-              (throw (TypeException. "Rolling keys include non-existent column name(s).")))
-        (JoinedDataFrame. a b a-keys b-keys a-roll b-roll 5 limit col-prefix false (atom (.getOutput a)))))))
+  (rolling-join 5 a b a-keys b-keys a-roll b-roll col-prefix limit))
 
 (defn compute
   [this num-worker output-dir & {:keys [exception order output select exclude melt header in-memory] :or {exception false order false output nil select nil exclude nil melt vector header true in-memory false}}]
@@ -412,5 +333,5 @@
 
 (defn sort
   [this list output-dir]
-  (u/init-file output-dir)
+  (.checkInputPathClash this output-dir)
   (.sort this list output-dir))

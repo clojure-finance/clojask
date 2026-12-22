@@ -1,8 +1,7 @@
 (ns clojask.classes.ColInfo
-  (:require [clojure.set :as set]
-            [clojask.utils]))
-
-(import '[com.clojask.exception OperationException])
+  "What compute does to each column: operations, type, formatter, position."
+  (:require [clojure.set :as set])
+  (:import [com.clojask.exception OperationException]))
 
 (definterface ColIntf
   (init [colNames])
@@ -11,7 +10,6 @@
   (setType [operation col])
   (getDesc [] "get column description")
   (getType [] "get column type")
-  (getKeys [] "get collection of keys")
   (getKeyIndex [] "get map with key = column name, value = index")
   (getIndexKey [] "get map with key = index, value = column name")
   (getView [] "get the indices of the output columns, in order")
@@ -26,7 +24,6 @@
   )
 
 (deftype ColInfo
-  ;; the column description about whether a change is made to this column
          [^:unsynchronized-mutable col-keys
           ^:unsynchronized-mutable key-index
           ^:unsynchronized-mutable index-key
@@ -36,7 +33,6 @@
           ^:unsynchronized-mutable col-view ;; nil, or the indices of the output columns in order
           ^:unsynchronized-mutable hist]
 
-  ;; method
   ColIntf
 
   (init
@@ -58,11 +54,6 @@
   (getType
     [this]
     col-type)
-
-  (getKeys
-    [this]
-    (mapv (fn [index] (get index-key index))
-          (take (count index-key) (iterate inc 0))))
 
   (getKeyIndex
     [this]

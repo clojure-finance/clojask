@@ -1,54 +1,51 @@
 (ns clojask.extensions.bind
-  "Contains functions that extends the power of clojask, while not directly applying to the dataframe class"
+  "Bind several dataset files together into one dataframe."
   (:require [clojask.dataframe :as ck]
-            [clojask-io.input :refer [read-file]]
-            [clojask-io.output :refer [write-csv]]))
+            [clojask-io.input :refer [read-file]]))
 
-(defn _cbind
-  "joins a list of lazy sequences vertically"
-  [seq]
-  (apply map (fn [a b & cs] (apply concat (concat [a b] cs))) seq))
+(defn- bound
+  "A dataframe over files, whose rows are (combine rows-of-each-file).
+   Reads every file with the options opts of read-file."
+  [files combine & opts]
+  (ck/dataframe
+   (fn []
+     (let [opened (mapv #(apply read-file % :stat true opts) files)
+           sizes (map :size opened)]
+       {:clojask-io true
+        :paths files
+        :data (combine (map :data opened))
+        :size (when (every? some? sizes) (reduce + sizes))
+        :close (fn [] (run! #((:close %)) opened))}))))
+
+(defn- side-by-side
+  [tables]
+  (apply map (comp vec concat) tables))
+
+(defn- on-top
+  "The rows of the first table, then those of the others without their
+   header."
+  [[table & tables]]
+  (concat table (mapcat rest tables)))
 
 (defn cbind-csv
   "Joins some csv files into a new dataframe by columns"
   [a b & cs]
-  (let [files (concat [a b] cs)
-        func (fn [] {:clojask-io true
-                     :data (_cbind (map (fn [file] (:data (read-file file :format "csv" :stat true))) files))
-                     :size (reduce (fn [a b] (if (and (not= a nil) (not= b nil)) (+ a b) nil)) (mapv (fn [file] (:size (read-file file :format "csv" :stat true))) files))
-                     :output (fn [wtr seq] (write-csv wtr seq ","))})]
-    (ck/dataframe func)
-    ))
+  (bound (list* a b cs) side-by-side :format "csv"))
 
 (defn cbind
-  "Joins some dataset files into a new dataframe by columns.\n
-   If one of the file does not use the default seperator, please rewrite this function!"
+  "Joins some dataset files into a new dataframe by columns. The format of
+   each file follows its extension."
   [a b & cs]
-  (let [files (concat [a b] cs)
-        func (fn [] {:clojask-io true
-                     :data (_cbind (map (fn [file] (:data (read-file file :stat true))) files))
-                     :size (reduce (fn [a b] (if (and (not= a nil) (not= b nil)) (+ a b) nil)) (mapv (fn [file] (:size (read-file file :stat true))) files))})]
-    (ck/dataframe func)))
+  (bound (list* a b cs) side-by-side))
 
 (defn rbind-csv
-  "Joins some csv files into a new dataframe by rows\n
-   Will by default use the header names of the first file"
+  "Joins some csv files into a new dataframe by rows, with the header names
+   of the first file"
   [a b & cs]
-  (let [files (concat [b] cs)
-        files-witha (concat [a b] cs)
-        func (fn [] {:clojask-io true
-                     :data (concat (:data (read-file a :format "csv")) (apply concat (map rest (map #(:data (read-file % :format "csv")) files))))
-                     :size (reduce (fn [a b] (if (and (not= a nil) (not= b nil)) (+ a b) nil)) (mapv (fn [file] (:size (read-file file :format "csv" :stat true))) files-witha))
-                     :output (fn [wtr seq] (write-csv wtr seq ","))})]
-    (ck/dataframe func)))
+  (bound (list* a b cs) on-top :format "csv"))
 
 (defn rbind
-  "Joins some csv files into a new dataframe by rows\n
-   Will by default use the header names of the first file"
+  "Joins some dataset files into a new dataframe by rows, with the header
+   names of the first file. The format of each file follows its extension."
   [a b & cs]
-  (let [files (concat [b] cs)
-        files-witha (concat [a b] cs)
-        func (fn [] {:clojask-io true
-                     :data (concat (:data (read-file a)) (apply concat (map rest (map #(:data (read-file %)) files))))
-                     :size (reduce (fn [a b] (if (and (not= a nil) (not= b nil)) (+ a b) nil)) (mapv (fn [file] (:size (read-file file :stat true))) files-witha))})]
-    (ck/dataframe func)))
+  (bound (list* a b cs) on-top))
