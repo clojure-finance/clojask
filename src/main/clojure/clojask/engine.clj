@@ -173,17 +173,24 @@
   (let [col-info (:col-info df)
         formatter (.getFormatter col-info)
         work (prepare "groupby" #(row-worker df exception (range (count (.getKeyIndex col-info))) false))
-        add (if (string? dist)
-              (fn [key row] (groupby/append-row (str dist (u/encode-str (str (groupby/key-values key)))) row))
-              (fn [key row] (groupby/add-row dist key row)))]
+        fill (fn [groups]
+               (run num-work (row-batches df batch-size) work
+                    (fn [rows]
+                      (doseq [row rows]
+                        (groupby/add-row groups
+                                         (groupby/group-key row groupby-keys)
+                                         (if format
+                                           (u/gets-format row groupby-index formatter)
+                                           (u/gets row groupby-index)))))))]
     (run-stage "groupby"
-               #(run num-work (row-batches df batch-size) work
-                     (fn [rows]
-                       (doseq [row rows]
-                         (add (groupby/group-key row groupby-keys)
-                              (if format
-                                (u/gets-format row groupby-index formatter)
-                                (u/gets row groupby-index)))))))
+               (if (string? dist)
+                 #(let [groups (groupby/make-groups false)]
+                    (try
+                      (fill groups)
+                      (groupby/write-group-files groups (fn [key] (str dist (u/encode-str (str (groupby/key-values key))))))
+                      (finally
+                        (groupby/delete-groups groups))))
+                 #(fill dist)))
     "success"))
 
 (defn- group-worker

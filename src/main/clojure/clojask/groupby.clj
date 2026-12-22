@@ -3,7 +3,12 @@
    files."
   (:require [clojure.java.io :as io]
             [clojask.utils :as u])
-  (:import [java.util ArrayList]))
+  (:import [java.io BufferedOutputStream BufferedReader DataOutputStream
+            EOFException RandomAccessFile StringReader]
+           [java.nio ByteBuffer]
+           [java.nio.channels Channels FileChannel]
+           [java.nio.charset StandardCharsets]
+           [java.util ArrayList]))
 
 (defprotocol Groups
   "One thread adds every row; after that any thread may read."
@@ -11,17 +16,6 @@
   (group-keys [groups] "The keys, in the order in which they first came up.")
   (group-rows [groups key] "The rows of the group of key, nil if there is none.")
   (delete-groups [groups] "Delete the temporary files, if any."))
-
-(defn append-row
-  "Append row to the group file at path as one line of EDN."
-  [path row]
-  (with-open [wtr (io/writer path :append true)]
-    (.write wtr (str row "\n"))))
-
-(defn- read-rows
-  [path]
-  (with-open [rdr (io/reader path)]
-    (mapv read-string (line-seq rdr))))
 
 (defn- group-of
   "What groups, a volatile map, holds for key; the first time it is
@@ -41,19 +35,116 @@
   (group-rows [_ key] (get @groups key))
   (delete-groups [_]))
 
-(deftype FileGroups [groups ordered dir]
+;; FileGroups collects rows as lines of EDN in memory and, whenever there are
+;; too many, appends them all to one file, a chunk per group. A chunk starts
+;; with the offset and length of the group's previous chunk, so only the last
+;; one has to be remembered: the heap holds the keys and a bounded number of
+;; rows, and no file has to be opened per group or row.
+
+(def ^:private max-pending
+  "How many characters of rows one FileGroups may hold in memory."
+  (min (* 32 1024 1024) (quot (.maxMemory (Runtime/getRuntime)) 32)))
+
+(def ^:private header-size
+  "The bytes before the rows of a chunk: a long and an int."
+  12)
+
+;; pending is a StringBuilder with the rows that are not in the file yet, last-chunk
+;; a long array with the offset, -1 for none, and the length of the last chunk
+(deftype FileGroup [^StringBuilder pending ^longs last-chunk])
+
+(defn- write-pending
+  "Append the pending rows of every group in unwritten to the file."
+  [^FileChannel channel ^ArrayList unwritten]
+  (let [out (DataOutputStream. (BufferedOutputStream. (Channels/newOutputStream channel) 65536))]
+    (reduce (fn [offset ^FileGroup group]
+              (let [^StringBuilder pending (.pending group)
+                    ^longs last-chunk (.last-chunk group)
+                    rows (.getBytes (.toString pending) StandardCharsets/UTF_8)]
+                (.writeLong out (aget last-chunk 0))
+                (.writeInt out (int (aget last-chunk 1)))
+                (.write out rows)
+                (aset last-chunk 0 (long offset))
+                (aset last-chunk 1 (long (alength rows)))
+                (.setLength pending 0)
+                (.trimToSize pending)
+                (+ offset header-size (alength rows))))
+            (.position channel)
+            unwritten)
+    (.flush out)
+    (.clear unwritten)))
+
+(defn- read-chunk
+  "The size bytes at offset. Leaves the position of channel alone, so
+   several threads can read at once."
+  ^ByteBuffer [^FileChannel channel offset size]
+  (let [buffer (ByteBuffer/allocate size)]
+    (while (.hasRemaining buffer)
+      (when (neg? (.read channel buffer (+ (long offset) (.position buffer))))
+        (throw (EOFException. "a temporary group file is too short"))))
+    (.flip buffer)))
+
+(defn- group-text
+  "The rows of group as strings of one or more lines, in order."
+  [channel ^FileGroup group]
+  (let [^longs last-chunk (.last-chunk group)]
+    (loop [offset (aget last-chunk 0)
+           length (aget last-chunk 1)
+           text (list (str (.pending group)))]
+      (if (neg? offset)
+        text
+        (let [chunk (read-chunk channel offset (+ header-size length))
+              previous-offset (.getLong chunk)
+              previous-length (.getInt chunk)]
+          (recur previous-offset
+                 (long previous-length)
+                 (conj text (String. (.array chunk) (int header-size) (int length) StandardCharsets/UTF_8))))))))
+
+(deftype FileGroups [groups ordered dir ^FileChannel channel ^ArrayList unwritten
+                     ^:unsynchronized-mutable ^long pending-count]
   Groups
   (add-row [_ key row]
-    (append-row (group-of groups ordered key #(str dir (count @groups))) row))
+    (let [^FileGroup group (group-of groups ordered key #(FileGroup. (StringBuilder. 0) (long-array [-1 0])))
+          ^StringBuilder pending (.pending group)
+          line (str row "\n")]
+      (when (zero? (.length pending))
+        (.add unwritten group))
+      (.append pending line)
+      (set! pending-count (+ pending-count (.length line)))
+      (when (> pending-count (long max-pending))
+        (write-pending channel unwritten)
+        (set! pending-count 0))))
   (group-keys [_] (seq ordered))
-  (group-rows [_ key] (some-> (get @groups key) read-rows))
-  (delete-groups [_] (u/delete-temp-dir dir)))
+  (group-rows [_ key]
+    (when-let [group (get @groups key)]
+      (into []
+            (comp (mapcat #(line-seq (BufferedReader. (StringReader. %))))
+                  (map read-string))
+            (group-text channel group))))
+  (delete-groups [_]
+    (.close channel)
+    (u/delete-temp-dir dir)))
+
+(defn- make-file-groups
+  []
+  (let [dir (u/make-temp-dir)
+        channel (.getChannel (RandomAccessFile. (str dir "groups") "rw"))]
+    (FileGroups. (volatile! {}) (ArrayList.) dir channel (ArrayList.) 0)))
 
 (defn make-groups
   [in-memory]
   (if in-memory
     (MemoryGroups. (volatile! {}) (ArrayList.))
-    (FileGroups. (volatile! {}) (ArrayList.) (u/make-temp-dir))))
+    (make-file-groups)))
+
+(defn write-group-files
+  "Append the rows of every group of groups, a FileGroups, to a file of its
+   own, one row of EDN per line. (path key) is where."
+  [^FileGroups groups path]
+  (doseq [key (group-keys groups)]
+    (with-open [wtr (io/writer (path key) :append true)]
+      (doseq [^String text (group-text (.channel groups) (get @(.groups groups) key))]
+        (.write wtr text)))))
 
 (defn group-key
   "The key of row: for each [func index] of key-columns the cell at index,
