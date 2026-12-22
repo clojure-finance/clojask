@@ -499,3 +499,12 @@
   (is (thrown-with-msg? OperationException #"IndexOutOfBounds"
                         (ck/group-by (ck/dataframe (fn [] [["a" "b"] ["1"]])) "b"))
       "an exception without a message"))
+
+(deftest blank-lines-and-a-byte-order-mark-are-skipped
+  (let [f (java.io.File/createTempFile "clojask" ".csv")]
+    (try
+      (spit f "\uFEFFid,name\r\n2,b\r\n\r\n1,\"a\n\na\"\r\n\r\n")
+      (let [df (doto (ck/dataframe (str f)) (ck/set-type "id" "int"))]
+        (is (= ["id" "name"] (ck/get-col-names df)))
+        (is (= [["2" "b"] ["1" "a\n\na"]] (rows df))))
+      (finally (.delete f)))))

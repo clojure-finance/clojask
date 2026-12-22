@@ -32,7 +32,7 @@ Defines the dataframe and returns a `clojask.classes.DataFrame.DataFrame`
 | `input-directory`<br />or<br />`input-function` | String<br /><br />Function | Path of dataset file<br /><br />Source of the dataset | If `input-directory`, the output format is automatically set to correspond to the input format (can be modified by `:output` option during `compute`).<br />If `input-function` comes from `(fn [] (clojask-io.input.read-file ... :stat true :output true))`, the above functions are also supported.<br />If `input-function` is user-defined, the above functions are not available, but you can still change the output format by `:output` option of `compute` later<br />**How to define input-function?**<br />The `input-function` should be a function that returns **lazy** sequence of vectors that represents each row. "Lazy" here is necessary if the dataset is larger than memory. |
 | [`:if-header`]                                  | Boolean                    | If the dataset has column names as the first row      | By default `true`. If `false`, the default column names will be $Col\_i$, where $1\leq i\leq number \space of \space columns$. |
 
-A cell in double quotes can contain separators, line breaks and doubled quotes, so `"Lee, Ann",HK` has the two cells `Lee, Ann` and `HK`. (Since 2.1.6; in earlier versions such a row was split inside the quotes.)
+A cell in double quotes can contain separators, line breaks and doubled quotes, so `"Lee, Ann",HK` has the two cells `Lee, Ann` and `HK`. (Since 2.1.6; in earlier versions such a row was split inside the quotes.) Blank lines are skipped, and so is the byte order mark that Excel puts at the start of a "CSV UTF-8" file (since 2.1.7).
 
 ```clojure
 ;; defines df as a dataframe from the Employee.csv file
