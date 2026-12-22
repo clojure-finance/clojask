@@ -11,9 +11,6 @@ pom.xml
 .lsp
 .calva
 .clj-kondo
-api_design.clj
-# sqlite.db
-# _*.csv
 .vscode
 *.csv
 CLAUDE.md

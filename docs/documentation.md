@@ -36,7 +36,7 @@ Defines the dataframe and returns a `clojask.classes.DataFrame.DataFrame`
 ;; defines df as a dataframe from the Employee.csv file
 (def df (dataframe "resources/Employee.csv"))
 
-;; define df to be a dataframe with customized seperator
+;; define df to be a dataframe with customized separator
 (require '[clojask-io.input :as input])
 (def df (dataframe (fn [] (input/read-file "resources/Employees.csv" :sep "," :output true :stat true))))
 
@@ -213,7 +213,7 @@ A more flexible way to set type by specifying the customized parser.
 | ----------- | ----------------- | ------------------------------------------------------------ | ------------------------------------------------------------ |
 | `dataframe` | clojask.classes.DataFrame.DataFrame | The operated object                                          |                                                              |
 | `column`    | String            | Target columns                                               | Should be existing columns within the dataframe              |
-| `parser `   | function          | The parser function that will parse a string to other types (or even string) | The function should take only one argument which is a string, and the parsed type should be serializable. |
+| `parser `   | function          | The parser function that will parse a string to other types (or even string) | The function should take only one argument which is a string, and values that go through a `group-by` or join on disk (the default) must print as readable EDN: numbers, strings, `java.util.Date` do, `java.time` values do not, so use `:in-memory true` for those. |
 
 **Example**
 
@@ -226,7 +226,7 @@ A more flexible way to set type by specifying the customized parser.
 
 #### set-formatter
 
-A more flexible way to set type by specifying the customized formatter.
+Set how the values of a column are written to the output.
 
 | Argument    | Type              | Function                                                     | Remarks                                                      |
 | ----------- | ----------------- | ------------------------------------------------------------ | ------------------------------------------------------------ |
@@ -316,7 +316,7 @@ One general rule is to put the group-by function and its corresponding column na
 
 ```clojure
 (defn rem10
-  "Get the reminder of the num by 10"
+  "Get the remainder of the num by 10"
   [num]
   (rem num 10))
 
@@ -361,24 +361,24 @@ Aggregate the dataframe(s) by applying some functions. The aggregation function 
 (require '[clojask.api.aggregate :as agg])
 ;; aggregate without group, apply aggregation to the whole dataframe
 (aggregate x agg/max "Salary")
-(group-by x "Department")
 ;; get the max/min of the selected column(s) of each group
-(aggregate x gb-agg/max ["Salary"] ["Salary-max"])
-(aggregate x gb-agg/min ["Employee" "EmployeeName"] ["Employee-min" "EmployeeName-min"])
+(group-by y "Department")
+(aggregate y gb-agg/max ["Salary"] ["Salary-max"])
+(aggregate y gb-agg/min ["Employee" "EmployeeName"] ["Employee-min" "EmployeeName-min"])
 ```
 
 Custom functions can be made for aggregation. Please refer to [Aggregation Functions](aggregation%20functions.md) for additional details.
 
 ---
 
-#### sort (<red>Deprecated</red>)
+#### sort (Deprecated)
 
 **Immediately** sort the dataframe
 
 | Argument           | Type                    | Function                 | Remarks                                                      |
 | ------------------ | ----------------------- | ------------------------ | ------------------------------------------------------------ |
 | `dataframe`        | clojask.classes.DataFrame.DataFrame       | The operated object      |                                                              |
-| `trending list`    | Collection (seq vector) | Indicates the sort order | Example: ["+" "Salary" "-" "Employee"] means that sort the Salary in ascending order, if equal sort then by Employee in descending order. Sorts the input file itself, so earlier lazy operations are ignored and the dataframe must have been read from a file. |
+| `trending list`    | Collection (seq vector) | Indicates the sort order | Example: ["+" "Salary" "-" "Employee"] means that sort the Salary in ascending order, if equal sort then by Employee in descending order. Sorts the input file itself, so earlier lazy operations are ignored and the dataframe must have been read from a comma-separated file. |
 | `output-directory` | String                  | The output path          |                                                              |
 
 **Example**
@@ -396,9 +396,9 @@ Inner / left / right / outer join two dataframes on specific columns
 
 *Remarks:*
 
-*The registered operations and filters (like `compute`) will be automatically pipelined. You could think of `join` as as an operation that first computes the two dataframes then joins them together.*
+*The registered operations and filters (like `compute`) will be automatically pipelined. You could think of `join` as an operation that first computes the two dataframes then joins them together.*
 
-*Only `compute` will be able to be performed after joing functions*
+*Only `compute`, `print-df` and `get-col-names` work on the result of a join.*
 
 
 | Argument          | Type                  | Function                                 | Remarks                                                      |
@@ -510,7 +510,7 @@ Compute the result. The pre-defined lazy operations will be executed in pipeline
 | `num of workers`    | int                                                          | The number of worker threads (besides the thread that reads the input and the calling thread, which writes the output) | An integer from 1 to 8, for every kind of compute. |
 | `output path`       | String / `nil`                                               | The path of the output file                                  | The format follows the extension: csv, tsv, tab, txt and dat are written as text, `.xlsx` as an Excel workbook with one sheet, `Sheet1` (built in memory, so the output must fit in memory; `.xls` is rejected). If the path already exists, will overwrite the file.<br>If `nil`, will store the output in memory as a vector of vectors, which represent each row, with the header row first unless `:header false`. See [example](https://github.com/clojure-finance/clojask-examples/blob/main/src/clojask_examples/in_memory.clj). |
 | [`exception`]       | Boolean                                                      | Whether an exception during calculation will cause termination | By default `false`. Is useful for debugging or detecting empty fields |
-| [`order`]           | Boolean                                                      | Has no effect since 2.1                                      | Accepted so that existing calls keep working. Output rows are always in input order, except that group-by and outer joins write theirs in group order. |
+| [`order`]           | Boolean                                                      | Has no effect since 2.1                                      | Accepted so that existing calls keep working. Output rows are always in input order, except that group-by and outer joins write theirs group by group, in the order in which the groups first appear in the input. |
 | [`output`]          | Function                                                     | Specify how to output a row vector to the output file        | Takes two arguments.<br />`writer` java.io.BufferedWriter<br />`rows` clojure.lang.PersistentVector (rows) of clojure.lang.PersistentVector (each row) |
 | [`select`]          | String / Collection of strings                               | Chooses columns to select for the operation                  | Can only specify either of select and exclude                |
 | [`exclude`]         | String / Collection of strings                               | Chooses columns to be excluded for the operation             | Can only specify either of select and exclude                |
@@ -541,7 +541,7 @@ A `clojask.classes.DataFrame.DataFrame` read from the output file (read without 
 ;; select all columns except column b and column a, other columns are in order
 
 (compute x 3 "output.csv" :output (fn [wtr rows] (doseq [row rows] (.write wtr (str (str/join ", " row) "\n")))))
-;; seperate each value in the row with ", "; seperate each row by "\n"
+;; separate each value in the row with ", "; separate each row by "\n"
 
 (compute x 8 "output.csv" :melt (fn [row] (map #(conj (vec (take 2 row)) %) (take-last 2 row))))
 ;; each result row becomes two rows

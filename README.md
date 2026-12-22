@@ -99,7 +99,7 @@ Upgrading from 2.0.x: clojask no longer uses Onyx, so the JVM flags it needed (`
 
 ## How It Works
 
-Operations are collected lazily and executed together when you call `compute`, streaming data through your transformation pipeline without loading the full dataset into memory. Each `compute` runs in your JVM: one thread reads the input in batches, a pool of worker threads (the number you pass to `compute`) applies the operations and filters, and the calling thread writes the results in input order. Group-by and joins first sort the rows into groups by key, kept in temporary files under `.clojask/` (or in memory with `:in-memory true`), where each compute has its own directory, so several computes can run at the same time; group-by and outer joins write their results in group order.
+Operations are collected lazily and executed together when you call `compute`, streaming data through your transformation pipeline without loading the full dataset into memory. Each `compute` runs in your JVM: one thread reads the input in batches, a pool of worker threads (the number you pass to `compute`) applies the operations and filters, and the calling thread writes the results in input order. Group-by and joins first sort the rows into groups by key, kept in temporary files under `.clojask/` (or in memory with `:in-memory true`), where each compute has its own directory, so several computes can run at the same time; group-by and outer joins write their results group by group, in the order in which the groups first appear in the input.
 
 ## Issues & Feedback
 
