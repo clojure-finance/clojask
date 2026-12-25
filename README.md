@@ -14,7 +14,7 @@ A Clojure dataframe library for **larger-than-memory** datasets. Process million
 | **Relational operations** | Filter, transform, group-by, aggregate, join, with arbitrary Clojure functions |
 | **File-to-file** | Read CSV in, write CSV out, with built-in IO |
 | **Native types** | Works with standard Clojure and Java types |
-| **Faster than Dask** | [Benchmarks](https://clojure-finance.github.io/clojask-website/pages-output/about/#benchmarks) show significant speedups on large datasets |
+| **Handles very large files** | Finished an 80M-row [benchmark](https://clojure-finance.github.io/clojask-website/pages-output/about/#benchmarks) that Dask could not (2021, Clojask 1.x) |
 
 ## Quick Start
 
