@@ -12,6 +12,8 @@ date
 
 datetime
 
+A cell that is not a valid `int` or `double` becomes `nil`, an empty cell. So does a date without a pattern; with a pattern (`date:yyyy/MM/dd`), a cell that does not match it, also an empty one, is an error.
+
 ### string
 
 The default type for all columns

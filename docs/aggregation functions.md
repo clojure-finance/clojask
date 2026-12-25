@@ -2,7 +2,9 @@
 
 In Clojask, you can aggregate on the whole dataframe, or on the group-by dataframe. We call the first case "simple aggregation" and the second "group-by aggregation". Some given functions for simple aggregation are defined in namespace `clojask.api.aggregate`, and the given functions for group-by aggregation are defined in namespace `clojask.api.gb-aggregate`. 
 
-Below are full list of given functions for the two types.
+Below is the full list of given functions for the two types.
+
+A missing value (`nil`) counts as the smallest for the functions that compare or sort, so `min` of a column with missing values is empty and `median` is too low. `sum`, `mean`, `sd` and `skew` throw an exception on one. Filter such rows out first.
 
 #### `clojask.api.aggregate`:
 
@@ -32,7 +34,7 @@ Below are full list of given functions for the two types.
 
 `smallestk` / `largestk`: The k smallest / largest values; they take k as a second argument, so wrap them, e.g. `#(gb-agg/largestk % 5)`
 
-Besides these given functions, you are also welcomed to define your own.
+Besides these given functions, you are also welcome to define your own.
 
 #### How to define group-by aggregation functions?
 
