@@ -495,7 +495,7 @@ This means you cannot further apply complicated operations to a joined dataframe
 
 #### enable-debug / disable-debug
 
-Turn debug mode on or off. With debug mode on, operations are no longer checked against a preview when they are added. Both take no arguments and print the new mode.
+Turn debug mode on or off. Normally each operation is tried on the first 100 rows when it is added, and rejected with an exception if it fails there; a failure further down only shows in `compute` (see its `exception` argument). With debug mode on, this check is skipped. Both take no arguments and print the new mode.
 
 ```clojure
 (enable-debug)
