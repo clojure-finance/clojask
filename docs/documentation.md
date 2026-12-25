@@ -217,7 +217,7 @@ A more flexible way to set type by specifying the customized parser.
 | ----------- | ----------------- | ------------------------------------------------------------ | ------------------------------------------------------------ |
 | `dataframe` | clojask.classes.DataFrame.DataFrame | The operated object                                          |                                                              |
 | `column`    | String            | Target columns                                               | Should be existing columns within the dataframe              |
-| `parser `   | function          | The parser function that will parse a string to other types (or even string) | The function should take only one argument which is a string, and values that go through a `group-by` or join on disk (the default) must print as readable EDN: numbers, strings, `java.util.Date` do, `java.time` values do not, so use `:in-memory true` for those. |
+| `parser `   | function          | The parser function that will parse a string to other types (or even string) | The function should take only one argument, which is a string (from an Excel sheet it can also be a number, a date or `nil`). Values that go through a `group-by` or join on disk (the default) must print as readable EDN: numbers, strings, `java.util.Date` do, `java.time` values do not, so use `:in-memory true` for those. |
 
 **Example**
 

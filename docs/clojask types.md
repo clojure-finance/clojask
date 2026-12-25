@@ -14,9 +14,9 @@ datetime
 
 A cell that is not a valid `int` or `double` becomes `nil`, an empty cell. So does a date without a pattern; with a pattern (`date:yyyy/MM/dd`), an empty cell stays empty, but any other cell that does not match the pattern is an error.
 
-At the end, `compute` prints a warning to `*err*` with the number of cells per column that became empty in this way, and the first one. Cells that were empty already are not counted. If other values are expected, such as `NA`, use `set-parser` with a function that returns `nil` for them: `(set-parser dataframe "col-name" parse-long)` reads whole numbers without a warning.
+At the end, `compute` prints a warning to `*err*` with the number of cells per column that became empty in this way, and the first one. Cells that were empty already are not counted. If other values are expected, such as `NA`, use `set-parser` with a function that returns `nil` for them: `(set-parser dataframe "col-name" parse-long)` reads the whole numbers of a text file without a warning.
 
-Cells that are numbers or dates already, for example from an Excel sheet, are converted: a whole number becomes an `int`, any number a `double`.
+Cells that are numbers or dates already, for example from an Excel sheet, are converted: a whole number becomes an `int`, any number a `double`, and a date stays the date it is.
 
 ### string
 
