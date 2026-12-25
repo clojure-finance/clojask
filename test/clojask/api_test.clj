@@ -118,6 +118,9 @@
       (is (thrown-with-msg? TypeException #"NoSuchColumn" (ck/compute a 1 nil :select ["NoSuchColumn"]))))
     (testing "a single name not wrapped in a collection"
       (is (thrown-with-msg? TypeException #"NoSuchColumn" (ck/compute a 1 nil :select "NoSuchColumn"))))
+    (testing "excluded names"
+      (is (thrown-with-msg? TypeException #"Excluded columns do not exist: NoSuchColumn"
+                            (ck/compute a 1 nil :exclude ["Salary" "NoSuchColumn"]))))
     (testing "aggregated dataframe used to hit nth with index -1"
       (let [d (ck/dataframe input)]
         (ck/aggregate d agg/max ["Salary"])

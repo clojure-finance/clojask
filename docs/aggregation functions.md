@@ -6,6 +6,8 @@ Below is the full list of given functions for the two types.
 
 A missing value (`nil`) counts as the smallest for the functions that compare or sort, so `min` of a column with missing values is empty and `median` is too low. `sum`, `mean`, `sd` and `skew` throw an exception on one. Filter such rows out first.
 
+Results are written with the formatter of their column (see `set-type` and `set-formatter`), so the `max` of a date column looks like the dates in it. That includes `count`, so count a column without a formatter of your own.
+
 #### `clojask.api.aggregate`:
 
 `max` / `min`: Find the max / min value (use `clojure.core/compare` as the comparator)

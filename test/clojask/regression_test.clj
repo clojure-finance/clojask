@@ -452,6 +452,26 @@
     (testing "groups come in the order of compute"
       (is (= (map first (rows groups)) (map #(get % "k") (ck/preview groups 1000 100)))))))
 
+(deftest aggregates-are-formatted-with-and-without-group-by
+  (let [df #(doto (ck/dataframe (fn [] [["k" "t" "v"] ["a" "02/01/2020" "1"] ["a" "" "2"] ["a" "03/05/2020" "3"]]))
+              (ck/set-type "t" "date:dd/MM/yyyy")
+              (ck/set-type "v" "int")
+              (ck/set-formatter "v" (fn [v] (str "$" v))))
+        whole #(ck/aggregate (df) agg/max ["v" "t"] ["v-max" "t-max"])
+        grouped #(doto (df) (ck/group-by "k") (ck/aggregate gb/max ["v" "t"] ["v-max" "t-max"]))]
+    (is (= [["$3" "03/05/2020"]] (rows (whole))))
+    (is (= [["03/05/2020"]] (rows (whole) :select "t-max")))
+    (is (= [["a" "$3" "03/05/2020"]] (rows (grouped))))
+    (is (= [{"v-max" "$3" "t-max" "03/05/2020"}] (ck/preview (whole) 10 10 :format true)))
+    (testing "several rows, and none"
+      (is (= [["$1"] ["$2"] ["$3"]] (rows (ck/aggregate (df) agg/smallest3 "v" "low"))))
+      (is (= [[""]] (rows (ck/aggregate (ck/filter (df) "k" (fn [_] false)) agg/max "v" "max")))))))
+
+(deftest blank-cells-in-a-date-column-with-a-pattern
+  (let [df #(ck/dataframe (fn [] [["t"] ["2020/01/02"] [""] [%]]))]
+    (is (= [["2020/01/02"] [nil] ["2020/03/04"]] (rows (ck/set-type (df "2020/03/04") "t" "date:yyyy/MM/dd"))))
+    (is (thrown? OperationException (ck/set-type (df "04-03-2020") "t" "date:yyyy/MM/dd")) "but not another format")))
+
 (deftest select-aggregates-of-a-whole-dataframe
   (let [df #(doto (ck/dataframe (fn [] [["x" "y" "z"] ["1" "2" "3"] ["4" "5" "6"]]))
               (ck/aggregate agg/max ["x" "y" "z"] ["mx" "my" "mz"]))]

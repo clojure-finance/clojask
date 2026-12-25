@@ -247,13 +247,22 @@
   (cond (not (or (nil? output-dir) (string? output-dir)))
         (throw (TypeException. "Output path should be a string, or nil for none.")))
   (.checkInputPathClash this output-dir)
-  (let [exclude (if (coll? exclude) exclude [exclude])
-        select (if select select (if (not= [nil] exclude) (doall (remove (fn [item] (.contains exclude item)) (.getColNames this))) nil))
+  (let [col-names (.getColNames this)
+        as-names (fn [option names]
+                   (let [names (if (or (nil? names) (coll? names)) names [names])
+                         missing (remove (set col-names) names)]
+                     (when (seq missing)
+                       (throw (TypeException. (str option " columns do not exist: " (str/join ", " missing) ". get-col-names lists the valid names."))))
+                     names))
+        exclude (as-names "Excluded" exclude)
+        select (if exclude
+                 (vec (remove (set exclude) col-names))
+                 (as-names "Selected" select))
         ;; :header is true (the names of the selected columns), false (no
         ;; header row) or a collection of names that replaces them.
         header (cond
                  (coll? header) header
-                 (true? header) (vec (cond (nil? select) (.getColNames this) (coll? select) select :else [select])))
+                 (true? header) (vec (or select col-names)))
         ret (atom (transient []))
         output-format (when output-dir (clojask-io.core/infer-format output-dir))
         ;; Excel output is collected in memory and written with write-excel
@@ -268,11 +277,6 @@
         ;; all validation must pass before init-file deletes the output file
         _ (assert (not= select []) "Must select at least 1 column")
         _ (assert (or (= melt vector) (and (= (type this) clojask.classes.DataFrame.DataFrame) (= (.getGroupbyKeys (:row-info this)) []) (= (.getAggreFunc (:row-info this)) []))) "melt is not applicable to this dataframe")
-        _ (when select
-            (let [known (set (.getColNames this))
-                  missing (vec (remove known (if (coll? select) select [select])))]
-              (when (not= missing [])
-                (throw (TypeException. (str "Selected columns do not exist: " (str/join ", " missing) ". get-col-names lists the valid names."))))))
         _ (when (and excel-path (not= output-format "xlsx"))
             (throw (TypeException. (str "Excel output is written as .xlsx only, so " output-dir " cannot be written. Use a .xlsx path."))))
         _ (u/init-file output-dir)

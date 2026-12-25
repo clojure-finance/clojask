@@ -57,13 +57,15 @@
   (every? (fn [[predicate index]] (apply predicate (get-val row types index))) filters))
 
 (defn- date-functions
-  "The parser and formatter of a date column. Without a pattern the format
-   is yyyy-MM-dd and a cell that does not parse becomes nil; with one, it
-   throws."
+  "The parser and formatter of a date column. A blank cell becomes nil.
+   Without a pattern the format is yyyy-MM-dd and a cell that does not parse
+   becomes nil too; with one, it throws."
   [pattern]
   (let [parse (fn [string] (.parse (java.text.SimpleDateFormat. (or pattern "yyyy-MM-dd")) string))]
     [(if pattern
-       parse
+       (fn [string]
+         (when-not (str/blank? string)
+           (parse string)))
        (fn [string]
          (try
            (parse string)

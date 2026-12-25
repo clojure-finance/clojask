@@ -16,15 +16,18 @@
   (apply map vector columns))
 
 (defn- aggregate-rows
-  "The result rows of aggregating all of rows."
-  [rows aggre-funcs]
+  "The result rows of aggregating all of rows. format-cell takes a value and
+   its column index."
+  [rows aggre-funcs format-cell]
   (to-rows (for [[func i] aggre-funcs]
              (let [result (reduce func aggre/start (map #(nth % i) rows))]
-               (if (identical? result aggre/start) [nil] (as-coll result))))))
+               (if (identical? result aggre/start)
+                 [nil]
+                 (map #(format-cell % i) (as-coll result)))))))
 
 (defn- aggregate-groups
   "The result rows of aggregating each group of rows, in the order of the
-   groups' first rows. format-cell takes a value and its column index."
+   groups' first rows."
   [rows groupby-keys aggre-funcs format-cell]
   (let [groups (groupby/make-groups true)]
     (doseq [row rows]
@@ -66,7 +69,7 @@
                (finally (when close (close))))
         result (cond
                  plain? (map #(mapv format-cell % index) rows)
-                 (= [] groupby-keys) (aggregate-rows rows aggre-funcs)
+                 (= [] groupby-keys) (aggregate-rows rows aggre-funcs format-cell)
                  :else (aggregate-groups rows groupby-keys aggre-funcs format-cell))
         names (.getColNames dataframe)]
     (mapv #(zipmap names %) (take return-size result))))

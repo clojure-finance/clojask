@@ -12,7 +12,7 @@ date
 
 datetime
 
-A cell that is not a valid `int` or `double` becomes `nil`, an empty cell. So does a date without a pattern; with a pattern (`date:yyyy/MM/dd`), a cell that does not match it, also an empty one, is an error.
+A cell that is not a valid `int` or `double` becomes `nil`, an empty cell. So does a date without a pattern; with a pattern (`date:yyyy/MM/dd`), an empty cell stays empty, but any other cell that does not match the pattern is an error.
 
 ### string
 

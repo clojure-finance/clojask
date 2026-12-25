@@ -215,9 +215,11 @@
 (defn start-aggre-only
   "Fold the rows that pass the filters, in input order, through aggre-func,
    pairs of a function and a position in index, then append the result rows
-   to dist: the aggregates at the positions in select."
+   to dist: the aggregates at the positions in select, formatted like their
+   columns."
   [num-work batch-size df dist exception aggre-func index select out]
   (let [work (prepare "aggregate" #(row-worker df exception index false))
+        formatters (u/formatters-by-position (.getFormatter (:col-info df)) index)
         memo (volatile! (vec (repeat (count aggre-func) start)))]
     (run-stage "aggregate"
                (fn []
@@ -226,7 +228,12 @@
                              (doseq [row rows]
                                (vreset! memo (mapv (fn [[f i] prev] (f prev (nth row i))) aggre-func @memo)))))
                  ;; a memo still holding the start sentinel saw no rows: write an empty cell
-                 (let [data (mapv (fn [m] (cond (identical? m start) [nil] (coll? m) m :else [m])) @memo)]
+                 (let [data (mapv (fn [[_ i] m]
+                                    (if (identical? m start)
+                                      [""]
+                                      (mapv (or (get formatters i) str) (if (coll? m) m [m]))))
+                                  aggre-func
+                                  @memo)]
                    (when-not (apply = (map count data))
                      (throw (ExecutionException. "aggregation result is not of the same length")))
                    (with-open [wtr (io/writer dist :append true)]
