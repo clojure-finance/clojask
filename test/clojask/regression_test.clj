@@ -6,6 +6,7 @@
             [clojask.dataframe :as ck]
             [clojask.api.aggregate :as agg]
             [clojask.api.gb-aggregate :as gb]
+            [clojask.classes.DataFrame :refer [debug]]
             [clojask.extensions.bind :as bind]
             [clojask-io.input :refer [read-excel]])
   (:import [com.clojask.exception TypeException OperationException]))
@@ -538,3 +539,44 @@
         (is (= ["id" "name"] (ck/get-col-names df)))
         (is (= [["2" "b"] ["1" "a\n\na"]] (rows df))))
       (finally (.delete f)))))
+
+(deftest a-failed-run-keeps-the-old-output
+  (let [names #(set (.list (io/file (.getParent (io/file (out "x"))))))
+        boom (fn [_ _] (throw (Exception. "boom")))
+        df #(ck/dataframe input)]
+    (doseq [[label file run] [["compute" "keep.csv" #(ck/compute (df) 2 % :output boom)]
+                              ["without a header" "keep.csv" #(ck/compute (df) 2 % :header false :output boom)]
+                              ["aggregate" "keep.csv" #(ck/compute (doto (df) (ck/aggregate agg/max ["Salary"])) 2 % :output boom)]
+                              ["sort" "keep.csv" #(ck/sort (doto (df) (ck/set-parser "Salary" (fn [_] (throw (Exception. "boom"))))) ["+" "Salary"] %)]
+                              ["Excel" "keep.xlsx" #(ck/compute (df) 2 % :melt (fn [_] (throw (Exception. "boom"))))]]]
+      (testing label
+        (let [path (out file)]
+          (spit path "precious")
+          (let [before (names)]
+            (reset! debug true)
+            (try
+              (is (thrown? Exception (run path)))
+              (finally (reset! debug false)))
+            (is (= "precious" (slurp path)))
+            (is (= before (names)) "no temporary file is left")))))))
+
+(deftest output-replaces-an-older-file
+  (let [path (out "replace.csv")
+        temp (io/file (str path ".clojask-tmp"))]
+    (spit path "old\n")
+    (spit temp "left by a run that was killed\n")
+    (ck/compute (ck/dataframe input) 2 path)
+    (is (= (lines input) (lines path)))
+    (is (not (.exists temp)))
+    (spit path "old\n")
+    (ck/sort (ck/dataframe input) ["+" "Employee"] path)
+    (is (= (lines input) (lines path)))))
+
+(deftest output-that-is-not-a-regular-file
+  (let [device (io/file "/dev/null")]
+    (when (.exists device)
+      (ck/compute (ck/dataframe input) 2 (str device) :output (fn [_ _]))
+      (is (.exists device))
+      (is (not (.isFile device)))))
+  (is (thrown-with-msg? java.io.FileNotFoundException #"folder of the output file .* does not exist"
+                        (ck/compute (ck/dataframe input) 2 (str dir "no-such-folder/x.csv")))))

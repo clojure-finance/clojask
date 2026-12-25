@@ -14,7 +14,7 @@
 (def input-b "test/clojask/Employees-info-example.csv")
 
 (deftest compute-refuses-input-path-as-output
-  (testing "compute deletes the output file first, so it must refuse its own input"
+  (testing "the output file is replaced, so compute must refuse its own input"
     (let [df (ck/dataframe input)
           size (.length (io/file input))]
       (is (thrown? OperationException (ck/compute df 1 input)))
@@ -140,6 +140,13 @@
     (is (thrown? OperationException (ck/compute df 9 out)))
     (is (= "precious\n" (slurp out)) "failed validation must not delete the output file")
     (io/delete-file out true)))
+
+(deftest compute-rejects-unknown-options
+  (let [df (ck/dataframe input)
+        joined (ck/inner-join df (ck/dataframe input-b) ["Employee"] ["Employee"])]
+    (is (thrown-with-msg? TypeException #"no option :inmemory\. Its options are .*:in-memory" (ck/compute df 1 nil :inmemory true)))
+    (is (thrown-with-msg? TypeException #"no option :selct" (ck/compute joined 1 nil :selct "1_Employee")))
+    (is (vector? (ck/compute df 1 nil :order true)) "has no effect, but existing calls use it")))
 
 (deftest aggregate-checks-key-counts
   (let [df (ck/dataframe input)]

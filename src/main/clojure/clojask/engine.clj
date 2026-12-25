@@ -79,17 +79,46 @@
   [stage ^Throwable e]
   (ExecutionException. (format "[%s] (original error: %s)" stage (u/error-text e)) e))
 
-(defn- note-failure
-  "Add to failures, nil at first, that evaluating column i of row, one of
-   batch, threw e. :counts has the number of failures per column, :first the
-   first one, :row being its position in batch."
-  [failures batch row i e]
-  (-> (or failures
-          {:first {:row (count (take-while #(not (identical? row %)) batch))
+(defn- note-problem
+  "Add to problems, nil at first, one with column i of row, one of batch.
+   kind is :failed (evaluating the column threw error) or :unparsed (its cell
+   does not fit its type). Per kind, :counts has the number of problems per
+   column, :first the first one, :row being its position in batch."
+  [problems kind batch row i error]
+  (-> (if (get problems kind)
+        problems
+        (assoc-in problems [kind :first]
+                  {:row (count (take-while #(not (identical? row %)) batch))
                    :cells row
                    :column i
-                   :error e}})
-      (update-in [:counts i] (fnil inc 0))))
+                   :error error}))
+      (update-in [kind :counts i] (fnil inc 0))))
+
+(defn- add-problems
+  "problems, nil at first, with the new ones of a batch that rows-before rows
+   came before."
+  [problems new rows-before]
+  (reduce-kv (fn [problems kind {:keys [counts] :as noted}]
+               (if (get problems kind)
+                 (update-in problems [kind :counts] #(merge-with + % counts))
+                 (assoc problems kind (update-in noted [:first :row] + rows-before))))
+             problems
+             new))
+
+(defn- watch-parsers
+  "types with every lenient parser calling (unparsed i) when it cannot read a
+   cell of its column i that is not blank."
+  [types unparsed]
+  (reduce-kv (fn [types i parser]
+               (if (u/lenient-parsers parser)
+                 (assoc types i (fn [cell]
+                                  (let [value (parser cell)]
+                                    (when (and (nil? value) (not (u/blank-cell? cell)))
+                                      (unparsed i))
+                                    value)))
+                 types))
+             types
+             types))
 
 (defn- row-worker
   "The work on one batch of rows: the columns at index of every row that
@@ -97,9 +126,10 @@
    that fail a filter are dropped. A nil in index stands for a column that is
    not needed; its cells are nil.
 
-   Where evaluating a cell throws, the cell is nil, and the ::failures in the
-   metadata of the result tell (see note-failure); if exception is true, the
-   work throws instead."
+   Where evaluating a cell throws, the cell is nil, and the ::problems in the
+   metadata of the result tell (see note-problem); if exception is true, the
+   work throws instead. The input cells that do not fit the type of their
+   column are in ::problems too, each once, as far as they were needed."
   [df exception index format?]
   (let [col-info (:col-info df)
         operations (.getDesc col-info)
@@ -107,26 +137,36 @@
         formats (.getFormatter col-info)
         filters (.getFilters (:row-info df))
         index (vec index)
-        evaluate (fn [row i] (u/eval-res row types operations i))
         finish (if format?
                  (fn [i value] ((or (get formats i) str) value))
                  (fn [_ value] value))]
     (fn [batch]
-      (let [failures (volatile! nil)
+      (let [problems (volatile! nil)
+            current (volatile! nil) ;; the row being worked on
+            unparsed (volatile! {}) ;; column -> the last row noted for it
+            types (watch-parsers types
+                                 (fn [i]
+                                   (let [row @current]
+                                     ;; a filter and several columns can parse the same cell
+                                     (when-not (identical? row (get @unparsed i))
+                                       (vswap! unparsed assoc i row)
+                                       (vswap! problems note-problem :unparsed batch row i nil)))))
+            evaluate (fn [row i] (u/eval-res row types operations i))
             value (if exception
                     evaluate
                     (fn [row i]
                       (try
                         (evaluate row i)
                         (catch Exception e
-                          (vswap! failures note-failure batch row i e)
+                          (vswap! problems note-problem :failed batch row i e)
                           nil))))
             rows (into []
                        (keep (fn [row]
+                               (vreset! current row)
                                (when (u/filter-check filters types row)
                                  (mapv (fn [i] (when i (finish i (value row i)))) index))))
                        batch)]
-        (with-meta rows {::failures @failures})))))
+        (with-meta rows {::problems @problems})))))
 
 (defn- row-batches
   "An open for run: the rows of df in batches of batch-size."
@@ -139,47 +179,56 @@
   [s]
   (if (< 200 (count s)) (str (subs s 0 200) "...") s))
 
-(defn- warn-failures
-  "Print to *err* how many cells of df became nil because evaluating them
-   threw, and why the first one did."
-  [df {:keys [counts] {:keys [row cells column error]} :first}]
+(defn- warn
+  "Print to *err* how many cells of df became nil because they do not fit the
+   type of their column, or because evaluating them threw, and where and why
+   the first of each kind did."
+  [df {:keys [unparsed failed]}]
   (let [col-info (:col-info df)
         col-name (fn [i] (pr-str (get (.getIndexKey col-info) i)))
-        total (reduce + (vals counts))
-        ;; the columns with the most failures
-        listed (take 5 (sort-by (juxt (comp - val) key) counts))
-        others (- (count counts) (count listed))
-        ;; a row can be too short to have them all
-        inputs (mapv #(nth cells % nil) (first (get (.getDesc col-info) column)))]
+        total (fn [{:keys [counts]} noun]
+                (let [n (reduce + (vals counts))]
+                  (str n " " noun (when (not= 1 n) "s"))))
+        by-column (fn [{:keys [counts]} note]
+                    ;; the columns with the most problems
+                    (let [listed (take 5 (sort-by (juxt (comp - val) key) counts))
+                          others (- (count counts) (count listed))]
+                      (str (str/join ", " (map (fn [[i n]] (str n " in " (col-name i) (note i))) listed))
+                           (when (pos? others) (str " and more in " others " other column(s)")))))]
     (binding [*out* *err*]
-      (println (str "WARNING: " total (if (= 1 total) " value" " values")
-                    " could not be calculated and became empty: "
-                    (str/join ", " (map (fn [[i n]] (str n " in " (col-name i))) listed))
-                    (when (pos? others) (str " and more in " others " other column(s)"))
-                    ". The first was " (col-name column) " in data row " (inc row)
-                    ", calculated from " (shorten (pr-str inputs))
-                    " (error: " (shorten (u/error-text error)) ")."
-                    " With :exception true, compute stops at the first error.")))))
+      (when-let [{:keys [row cells column]} (:first unparsed)]
+        (println (str "WARNING: " (total unparsed "cell")
+                      " did not fit the type of the column and became empty: "
+                      (by-column unparsed #(str " (" (u/lenient-parsers (get (.getType col-info) %)) ")"))
+                      ". The first was " (shorten (pr-str (nth cells column)))
+                      " in " (col-name column) ", data row " (inc row) ".")))
+      (when-let [{:keys [row cells column error]} (:first failed)]
+        ;; a row can be too short to have them all
+        (let [inputs (mapv #(nth cells % nil) (first (get (.getDesc col-info) column)))]
+          (println (str "WARNING: " (total failed "value")
+                        " could not be calculated and became empty: "
+                        (by-column failed (constantly nil))
+                        ". The first was " (col-name column) " in data row " (inc row)
+                        ", calculated from " (shorten (pr-str inputs))
+                        " (error: " (shorten (u/error-text error)) ")."
+                        " With :exception true, compute stops at the first error.")))))))
 
 (defn- run-rows
-  "run with the rows of df as the input and work a row-worker, followed by a
-   warning if there were failures, also when the job itself fails."
+  "run with the rows of df as the input and work a row-worker, followed by
+   the warnings if there were problems, also when the job itself fails."
   [num-work batch-size df work sink]
-  (let [failures (volatile! nil)
+  (let [problems (volatile! nil)
         rows-before (volatile! 0)] ;; the batches arrive here in input order
     (try
       (run num-work (row-batches df batch-size) work
            (fn [rows]
-             (when-let [{:keys [counts] :as new} (::failures (meta rows))]
-               (vswap! failures (fn [old]
-                                  (if old
-                                    (update old :counts #(merge-with + % counts))
-                                    (update-in new [:first :row] + @rows-before)))))
+             (when-let [new (::problems (meta rows))]
+               (vswap! problems add-problems new @rows-before))
              (vswap! rows-before + batch-size)
              (sink rows)))
       (finally
-        (when @failures
-          (warn-failures df @failures))))))
+        (when @problems
+          (warn df @problems))))))
 
 (defn- prepare
   "(f), with a failure tagged as the preparing stage of stage."

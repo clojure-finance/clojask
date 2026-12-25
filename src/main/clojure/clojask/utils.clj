@@ -2,8 +2,9 @@
   "Utility functions used in dataframe."
   (:require [clojure.string :as str]
             [clojure.java.io :as io])
-  (:import (java.lang ProcessHandle)
-           (java.nio.file Files)
+  (:import (java.io FileNotFoundException)
+           (java.lang ProcessHandle)
+           (java.nio.file CopyOption Files StandardCopyOption)
            (java.nio.file.attribute FileAttribute)
            (java.util Base64)))
 
@@ -56,38 +57,70 @@
   [filters types row]
   (every? (fn [[predicate index]] (apply predicate (get-val row types index))) filters))
 
+(defn blank-cell?
+  "Whether an input cell holds nothing, as opposed to something unreadable."
+  [cell]
+  (or (nil? cell) (and (string? cell) (str/blank? cell))))
+
+;; The parsers of set-type. A cell is a string, except from an Excel sheet or
+;; a function, where it may already be a number or a date.
+
+(defn parse-int
+  "cell as a long, nil if it is not a whole number that fits in one."
+  [cell]
+  (cond
+    (string? cell) (parse-long cell)
+    (number? cell) (let [n (try (long cell) (catch Exception _ nil))]
+                     (when (and n (== n cell)) n))))
+
+(defn parse-decimal
+  "cell as a double, nil if it is not a number."
+  [cell]
+  (cond
+    (string? cell) (parse-double cell)
+    (number? cell) (double cell)))
+
+(defn- parse-date-with
+  "cell as a date; throws if it does not match pattern."
+  [^String pattern cell]
+  (if (instance? java.util.Date cell)
+    cell
+    (.parse (java.text.SimpleDateFormat. pattern) cell)))
+
+(defn parse-iso-date
+  "cell as a date, nil if it does not match yyyy-MM-dd."
+  [cell]
+  (try
+    (parse-date-with "yyyy-MM-dd" cell)
+    (catch Exception _ nil)))
+
+(def lenient-parsers
+  "The parsers that return nil for a cell that they cannot read, with the name
+   of their type. compute warns about such cells."
+  {parse-int "int"
+   parse-decimal "double"
+   parse-iso-date "date"})
+
 (defn- date-functions
   "The parser and formatter of a date column. A blank cell becomes nil.
    Without a pattern the format is yyyy-MM-dd and a cell that does not parse
    becomes nil too; with one, it throws."
   [pattern]
-  (let [parse (fn [string] (.parse (java.text.SimpleDateFormat. (or pattern "yyyy-MM-dd")) string))]
-    [(if pattern
-       (fn [string]
-         (when-not (str/blank? string)
-           (parse string)))
-       (fn [string]
-         (try
-           (parse string)
-           (catch Exception _ nil))))
-     (fn [date]
-       (if (= (type date) java.util.Date)
-         (.format (java.text.SimpleDateFormat. (or pattern "yyyy-MM-dd")) date)
-         date))]))
+  [(if pattern
+     (fn [cell]
+       (when-not (blank-cell? cell)
+         (parse-date-with pattern cell)))
+     parse-iso-date)
+   (fn [date]
+     (if (= (type date) java.util.Date)
+       (.format (java.text.SimpleDateFormat. (or pattern "yyyy-MM-dd")) date)
+       date))])
 
 (def type-operation-map
   "For each type name, a function from the pattern after the colon (or nil)
    to the type's parser and formatter."
-  {"int" (fn [_] [(fn [string]
-                    (try
-                      (Integer/parseInt string)
-                      (catch Exception _ nil)))
-                  str])
-   "double" (fn [_] [(fn [string]
-                       (try
-                         (Double/parseDouble string)
-                         (catch Exception _ nil)))
-                     str])
+  {"int" (fn [_] [parse-int str])
+   "double" (fn [_] [parse-decimal str])
    "string" (fn [_] [identity str])
    "date" date-functions
    "datetime" date-functions})
@@ -144,14 +177,33 @@
       (when-not (running? (parse-long pid))
         (delete-temp-dir dir)))))
 
-(defn init-file
-  "Prepare a compute or sort that writes to out-dir, nil for none: delete
-   the old output and what crashed runs left under .clojask/."
-  [out-dir]
-  (when out-dir
-    (io/delete-file out-dir true))
+(defn prepare-temp-root
+  "Make sure that .clojask/ exists, without what crashed runs left there."
+  []
   (.mkdirs (io/file "./.clojask"))
   (delete-stale-temp-dirs))
+
+(defn replace-file
+  "Call (write temp-path) and, once it returns, move the file it wrote to
+   path, so that a failure leaves what was at path alone. The temporary file
+   is next to path, since a move between file systems is a copy. Something at
+   path that is not a regular file, such as /dev/null, is written directly.
+   Returns what write returned."
+  [path write]
+  (let [file (.getAbsoluteFile (io/file path))
+        temp (io/file (str file ".clojask-tmp"))]
+    (when-not (.isDirectory (.getParentFile file))
+      (throw (FileNotFoundException. (str "The folder of the output file " path " does not exist."))))
+    (if (and (.exists file) (not (.isFile file)))
+      (write path)
+      (try
+        (io/delete-file temp true) ;; of a run that was killed
+        (let [result (write (str temp))]
+          (Files/move (.toPath temp) (.toPath file)
+                      (into-array CopyOption [StandardCopyOption/REPLACE_EXISTING]))
+          result)
+        (finally
+          (io/delete-file temp true))))))
 
 (defn formatters-by-position
   "Formatters keyed by position in indices instead of by column index.

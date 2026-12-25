@@ -314,7 +314,7 @@
           (throw (TypeException. "The order list is not in the correct format.")))
     (when (nil? path)
       (throw (OperationException. "sort works on the input file, so the dataframe must be read from one.")))
-    (u/init-file output-dir)
+    (u/prepare-temp-root)
     (let [;; a and b are two rows
           clojask-compare
           (fn [a b]
@@ -331,7 +331,7 @@
                     (if (= _ "+")
                       (recur res true +)
                       (recur res true -)))))))]
-      (sort/use-external-sort path output-dir clojask-compare if-header)))
+      (u/replace-file output-dir #(sort/use-external-sort path % clojask-compare if-header))))
 
   (previewDF
     [this]

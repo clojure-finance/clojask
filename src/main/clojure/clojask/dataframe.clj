@@ -235,8 +235,15 @@
   [a b a-keys b-keys a-roll b-roll & {:keys [col-prefix limit] :or {col-prefix ["1" "2"] limit nil}}]
   (rolling-join 5 a b a-keys b-keys a-roll b-roll col-prefix limit))
 
+(def ^:private compute-options
+  ;; :order has had no effect since 2.1
+  #{:exception :order :output :select :exclude :melt :header :in-memory})
+
 (defn compute
-  [this num-worker output-dir & {:keys [exception output select exclude melt header in-memory] :or {exception false output nil select nil exclude nil melt vector header true in-memory false}}]
+  [this num-worker output-dir & {:keys [exception output select exclude melt header in-memory] :or {exception false output nil select nil exclude nil melt vector header true in-memory false} :as options}]
+  (when-let [unknown (seq (remove compute-options (keys options)))]
+    (throw (TypeException. (str "compute has no option " (str/join ", " unknown) ". Its options are "
+                                (str/join ", " (clojure.core/sort compute-options)) "."))))
   (assert (or (nil? select) (nil? exclude)) "Can only specify either of select or exclude")
   (cond (not (integer? num-worker))
         (throw (TypeException. "Number of workers should be an integer.")))
@@ -274,33 +281,36 @@
                         (or output (.getOutput this))
                         (or output (output/get-output-func output-format)))
                       (fn [_ seq] (doseq [row seq] (reset! ret (conj! (deref ret) row)))))
-        ;; all validation must pass before init-file deletes the output file
         _ (assert (not= select []) "Must select at least 1 column")
         _ (assert (or (= melt vector) (and (= (type this) clojask.classes.DataFrame.DataFrame) (= (.getGroupbyKeys (:row-info this)) []) (= (.getAggreFunc (:row-info this)) []))) "melt is not applicable to this dataframe")
         _ (when (and excel-path (not= output-format "xlsx"))
-            (throw (TypeException. (str "Excel output is written as .xlsx only, so " output-dir " cannot be written. Use a .xlsx path."))))
-        _ (u/init-file output-dir)
-        output-dir (if excel-path ".clojask/tmp.csv" (or output-dir ".clojask/tmp.csv"))] ;; tmp.csv stays empty
-    (when header
-      (with-open [wrtr (io/writer output-dir)]
-        (output-func wrtr [header])))
-    (cond
-      (instance? JoinedDataFrame this)
-      (.compute this num-worker output-dir exception select output-func in-memory)
-      (not= [] (.getGroupbyKeys (:row-info this)))
-      (.computeGroupAggre this num-worker output-dir exception select output-func in-memory)
-      (not= [] (.getAggreFunc (:row-info this)))
-      (.computeAggre this num-worker output-dir exception select output-func)
-      :else
-      (.compute this num-worker output-dir exception select melt output-func))
-    (cond
-      excel-path
-      (do (output/write-excel excel-path "Sheet1" (persistent! (deref ret)))
-          (dataframe (fn [] (read-excel excel-path "Sheet1" :stat true)) :if-header (some? header)))
-      (not= output-dir ".clojask/tmp.csv")
-      (dataframe output-dir :if-header (some? header))
-      :else
-      (persistent! (deref ret)))))
+            (throw (TypeException. (str "Excel output is written as .xlsx only, so " output-dir " cannot be written. Use a .xlsx path."))))]
+    (u/prepare-temp-root)
+    (letfn [(write-to [path]
+              (when header
+                (with-open [wrtr (io/writer path)]
+                  (output-func wrtr [header])))
+              (cond
+                (instance? JoinedDataFrame this)
+                (.compute this num-worker path exception select output-func in-memory)
+                (not= [] (.getGroupbyKeys (:row-info this)))
+                (.computeGroupAggre this num-worker path exception select output-func in-memory)
+                (not= [] (.getAggreFunc (:row-info this)))
+                (.computeAggre this num-worker path exception select output-func)
+                :else
+                (.compute this num-worker path exception select melt output-func)))
+            (collect []
+              (write-to ".clojask/tmp.csv") ;; stays empty, output-func fills ret
+              (persistent! (deref ret)))]
+      (cond
+        excel-path
+        (do (u/replace-file excel-path (fn [path] (output/write-excel path "Sheet1" (collect))))
+            (dataframe (fn [] (read-excel excel-path "Sheet1" :stat true)) :if-header (some? header)))
+        output-dir
+        (do (u/replace-file output-dir write-to)
+            (dataframe output-dir :if-header (some? header)))
+        :else
+        (collect)))))
 
 (defn select-col
   "Keep only the columns in col-to-keep, in their current order."

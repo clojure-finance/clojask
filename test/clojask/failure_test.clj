@@ -1,9 +1,12 @@
 (ns failure-test
-  "The warning about values that could not be calculated."
+  "The warnings about cells that do not fit their type and values that could
+   not be calculated."
   (:require [clojure.test :refer :all]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojask.dataframe :as ck]
+            [clojask-io.input :as cio]
+            [clojask-io.output :as output]
             [clojask.api.aggregate :as agg]
             [clojask.api.gb-aggregate :as gb]
             [clojask.classes.DataFrame :refer [debug]])
@@ -44,14 +47,85 @@
                                   (ck/operate (fn [name pay] (if (= name "dan") (throw (Exception. "no dan")) (str name pay)))
                                               ["name" "pay"] "both")))]
     (is (= [["name" "pay" "both"] ["ann" "11" "ann10"] ["bob" "" "bob"] ["cat" "" "cat"] ["dan" "5" ""]] rows))
-    (is (= 1 (count (str/split-lines warning))))
+    (is (= 2 (count (str/split-lines warning))) "one for cat's x, one for these")
     (is (str/includes? warning "3 values could not be calculated"))
     (is (str/includes? warning "2 in \"pay\", 1 in \"both\""))
     (is (str/includes? warning "The first was \"pay\" in data row 2, calculated from [\"\"]"))))
 
 (deftest no-failures-no-warning
-  (is (= "" (second (compute (pay)))) "a cell that does not parse as an int is not an error")
-  (is (= "" (second (compute (doto (pay) (ck/operate #(some-> % inc) "pay")))))))
+  (let [people #(doto (pay) (ck/filter "name" (fn [name] (not= "cat" name))))]
+    (is (= "" (second (compute (people)))) "an empty cell is a missing value")
+    (is (= "" (second (compute (doto (people) (ck/operate #(some-> % inc) "pay"))))))))
+
+(defn- typed
+  "Rows with cells that do not fit the types int, double and date."
+  []
+  (doto (ck/dataframe (csv "typed.csv" "i,x,d" "1,1.5,2020-01-02" "1.5,2,02/01/2020" "y, ," "9223372036854775808,z,2020-01-02"))
+    (ck/set-type "i" "int")
+    (ck/set-type "x" "double")
+    (ck/set-type "d" "date")))
+
+(deftest cells-that-do-not-fit-their-type-are-counted
+  (let [[rows warning] (compute (typed))]
+    (is (= [["i" "x" "d"] ["1" "1.5" "2020-01-02"] ["" "2.0" nil] ["" "" nil] ["" "" "2020-01-02"]] rows))
+    (is (= (str "WARNING: 5 cells did not fit the type of the column and became empty:"
+                " 3 in \"i\" (int), 1 in \"x\" (double), 1 in \"d\" (date)."
+                " The first was \"1.5\" in \"i\", data row 2.\n")
+           warning)))
+  (is (str/includes? (second (compute (typed) :exception true)) "5 cells") "they are not exceptions")
+  (is (str/includes? (second (compute (typed) :select "x")) "1 cell did") "only the columns needed"))
+
+(deftest a-cell-used-more-than-once-is-counted-once
+  (let [[_ warning] (compute (doto (typed)
+                               (ck/filter "i" (constantly true))
+                               (ck/filter "i" (constantly true))
+                               (ck/operate vector ["i" "i"] "pair")))]
+    (is (str/includes? warning "3 in \"i\" (int)"))))
+
+(deftest cells-read-by-a-filter-are-counted
+  (let [[rows warning] (compute (doto (typed) (ck/filter "i" #(= 1 %))) :select "d")]
+    (is (= [["d"] ["2020-01-02"]] rows))
+    (is (str/includes? warning "3 cells did not fit") "the rows were dropped because of them")
+    (is (str/includes? warning "3 in \"i\" (int)."))))
+
+(deftest unparsed-cells-in-group-by-aggregate-and-joins
+  (doseq [in-memory [false true]]
+    (is (str/includes? (second (compute (doto (typed) (ck/group-by ["i"]) (ck/aggregate gb/count ["d"] ["n"])) :in-memory in-memory))
+                       "3 in \"i\" (int), 1 in \"d\" (date)"))
+    (is (= 2 (count (str/split-lines (second (compute (ck/inner-join (typed) (typed) ["i"] ["i"]) :in-memory in-memory)))))
+        "one warning per dataframe"))
+  (is (str/includes? (second (compute (doto (typed) (ck/aggregate agg/count ["x"] ["n"])))) "1 in \"x\" (double)")))
+
+(deftest unparsed-cells-are-added-up-over-batches
+  (reset! debug false)
+  (let [path (apply csv "unparsed.csv" "i" (map #(if (< 1300 %) (str "n" %) %) (range 1 5001)))
+        [_ warning] (compute (doto (ck/dataframe path) (ck/set-type "i" "int")))]
+    (is (str/includes? warning "3700 cells"))
+    (is (str/includes? warning "The first was \"n1301\" in \"i\", data row 1301."))))
+
+(deftest a-set-parser-parser-may-return-nil
+  (is (= "" (second (compute (doto (pay) (ck/set-parser "pay" parse-long)))))))
+
+(deftest int-is-64-bit
+  (is (= [["v"] ["3000000001"] ["-9223372036854775807"]]
+         (first (compute (doto (ck/dataframe (csv "big.csv" "v" "3000000000" "-9223372036854775808"))
+                           (ck/set-type "v" "int")
+                           (ck/operate inc "v")))))))
+
+(deftest types-of-cells-that-are-no-strings
+  (let [path (str dir "numbers.xlsx")
+        day (.parse (java.text.SimpleDateFormat. "yyyy-MM-dd") "2020-01-02")
+        rows (fn [col type]
+               (compute (doto (ck/dataframe (fn [] (cio/read-excel path "Sheet1")))
+                          (ck/set-type col type))
+                        :select col :header false))]
+    (io/make-parents path)
+    (output/write-excel path "Sheet1" [["n" "d"] [5 day] [2.5 day]])
+    (is (= [["5.0"] ["2.5"]] (first (rows "n" "double"))))
+    (is (= [["5"] [""]] (first (rows "n" "int"))))
+    (is (str/includes? (second (rows "n" "int")) "The first was 2.5 in \"n\", data row 2."))
+    (is (= [[["2020-01-02"] ["2020-01-02"]] ""] (rows "d" "date")))
+    (is (= [[["02/01/2020"] ["02/01/2020"]] ""] (rows "d" "date:dd/MM/yyyy")))))
 
 (deftest first-failure-is-the-first-in-the-input
   (reset! debug false) ;; the failures start after the rows that are checked
