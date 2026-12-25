@@ -114,7 +114,7 @@
    (fn [date]
      (if (= (type date) java.util.Date)
        (.format (java.text.SimpleDateFormat. (or pattern "yyyy-MM-dd")) date)
-       date))])
+       (str date)))])
 
 (def type-operation-map
   "For each type name, a function from the pattern after the colon (or nil)

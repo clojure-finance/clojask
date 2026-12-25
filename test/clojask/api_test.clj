@@ -76,6 +76,7 @@
     (is (thrown-with-msg? TypeException #"both already exists" (ck/operate df str ["Employee"] "both")))
     (is (thrown-with-msg? OperationException #"not columns of the input" (ck/operate df str ["both" "Salary"] "more")))
     (is (thrown-with-msg? OperationException #"both is calculated" (ck/set-type df "both" "int")))
+    (is (thrown-with-msg? OperationException #"not calculated ones" (ck/filter df ["Salary" "both"] =)))
     (is (= names (ck/get-col-names df)))))
 
 (deftest rename-col-refuses-existing-name
@@ -83,6 +84,15 @@
         names (ck/get-col-names df)]
     (is (thrown-with-msg? TypeException #"already exists" (ck/rename-col df "Employee" "Salary")))
     (is (= names (ck/get-col-names df)))))
+
+(deftest result-columns-have-different-names
+  (let [df (doto (ck/dataframe input)
+             (ck/group-by "Department")
+             (ck/aggregate gb/max "Salary" "x"))]
+    (is (thrown-with-msg? TypeException #"new key of its own" (ck/aggregate df gb/min "Salary" "x")))
+    (is (thrown-with-msg? TypeException #"new key of its own" (ck/aggregate df gb/min ["Salary" "Employee"] ["y" "y"])))
+    (is (thrown-with-msg? TypeException #"x already exists" (ck/rename-col df "Department" "x")))
+    (is (= ["Department" "x"] (ck/get-col-names (ck/aggregate df gb/min [] []))))))
 
 (deftest failed-set-type-rolls-back-parser-and-formatter
   (let [df (ck/dataframe (fn [] [["d"] ["not a date"]]))]

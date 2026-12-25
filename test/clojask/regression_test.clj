@@ -470,8 +470,15 @@
 
 (deftest blank-cells-in-a-date-column-with-a-pattern
   (let [df #(ck/dataframe (fn [] [["t"] ["2020/01/02"] [""] [%]]))]
-    (is (= [["2020/01/02"] [nil] ["2020/03/04"]] (rows (ck/set-type (df "2020/03/04") "t" "date:yyyy/MM/dd"))))
+    (is (= [["2020/01/02"] [""] ["2020/03/04"]] (rows (ck/set-type (df "2020/03/04") "t" "date:yyyy/MM/dd"))))
     (is (thrown? OperationException (ck/set-type (df "04-03-2020") "t" "date:yyyy/MM/dd")) "but not another format")))
+
+(deftest a-count-of-dates-is-text-like-other-results
+  (is (= [["a" "2"]]
+         (rows (doto (ck/dataframe (fn [] [["k" "d"] ["a" "2020-01-02"] ["a" ""]]))
+                 (ck/set-type "d" "date")
+                 (ck/group-by "k")
+                 (ck/aggregate gb/count "d" "n"))))))
 
 (deftest select-aggregates-of-a-whole-dataframe
   (let [df #(doto (ck/dataframe (fn [] [["x" "y" "z"] ["1" "2" "3"] ["4" "5" "6"]]))

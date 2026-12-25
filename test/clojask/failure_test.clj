@@ -67,7 +67,7 @@
 
 (deftest cells-that-do-not-fit-their-type-are-counted
   (let [[rows warning] (compute (typed))]
-    (is (= [["i" "x" "d"] ["1" "1.5" "2020-01-02"] ["" "2.0" nil] ["" "" nil] ["" "" "2020-01-02"]] rows))
+    (is (= [["i" "x" "d"] ["1" "1.5" "2020-01-02"] ["" "2.0" ""] ["" "" ""] ["" "" "2020-01-02"]] rows))
     (is (= (str "WARNING: 5 cells did not fit the type of the column and became empty:"
                 " 3 in \"i\" (int), 1 in \"x\" (double), 1 in \"d\" (date)."
                 " The first was \"1.5\" in \"i\", data row 2.\n")

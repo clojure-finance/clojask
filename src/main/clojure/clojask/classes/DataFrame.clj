@@ -62,8 +62,7 @@
   (computeAggre [^int num-worker ^String output-dir ^boolean exception select out])
   (sort [a b] "sort the dataframe based on columns")
   (addFormatter [a b] "format the column as the last step of the computation")
-  (previewDF [] "preview function used for error predetection")
-  (errorPredetect [msg] "prints exception with msg if error is detected in preview")
+  (errorPredetect [msg] "try the dataframe on its first 100 rows; if that throws, undo the last change and throw with msg")
   (rollback [] "rollback the history of ColInfo and RowInfo")
   (commit [] "commit the change"))
 
@@ -159,7 +158,9 @@
     (cond (not (= 0 (count (u/are-in old-key this))))
           (throw (TypeException. "Input includes non-existent column name(s).")))
     (cond (not (= 0 (count (u/are-out new-key this))))
-          (throw (TypeException. "New keys should not be existing column names.")))
+          (throw (TypeException. "New keys should not be existing column names."))
+          (some #(< 1 %) (vals (frequencies (concat new-key (.getAggreNewKeys row-info)))))
+          (throw (TypeException. (str "Each aggregation needs a new key of its own, but some of these are taken: " (str/join ", " new-key) "."))))
     (let [old-key (mapv (fn [_] (get (.getKeyIndex col-info) _)) old-key)]
       (.aggregate row-info func old-key new-key)
       this))
@@ -171,7 +172,10 @@
                  (vector cols))
           indices (map (fn [_] (get (.getKeyIndex (:col-info this)) _)) cols)]
       (cond (not= [] (u/are-in cols this))
-            (throw (TypeException. "Input includes non-existent column name(s).")))
+            (throw (TypeException. "Input includes non-existent column name(s)."))
+            ;; the first entry of a column's description is the input cells it is made from
+            (not-every? #(= [%] (first (get (.getDesc col-info) %))) indices)
+            (throw (OperationException. "A filter can only use columns of the input, not calculated ones; put the calculation into the predicate.")))
       (.filter row-info indices predicate)
       this))
 
@@ -217,7 +221,8 @@
     [this old-col new-col]
     (cond (not (u/is-in old-col this))
           (throw (TypeException. "Input includes non-existent column name(s)."))
-          (and (not= old-col new-col) (u/is-in new-col this))
+          (and (not= old-col new-col)
+               (or (u/is-in new-col this) (some #{new-col} (.getAggreNewKeys row-info))))
           (throw (TypeException. (str "Column " new-col " already exists."))))
     (.renameColInfo (.col-info this) old-col new-col)
     this)
@@ -333,18 +338,11 @@
                       (recur res true -)))))))]
       (u/replace-file output-dir #(sort/use-external-sort path % clojask-compare if-header))))
 
-  (previewDF
-    [this]
-    (let [data (.preview this 100 100 false)
-          tmp (first data)
-          types (zipmap (keys tmp) (map u/get-type-string (vals tmp)))]
-      (conj (apply list data) types)))
-
   (errorPredetect
     [this msg]
     (if (= (deref debug) false)
       (try
-        (.previewDF this)
+        (.preview this 100 100 false)
         (catch Exception e
           (do
             (.rollback this)

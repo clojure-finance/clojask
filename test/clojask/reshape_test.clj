@@ -16,7 +16,7 @@
   (vec (remove str/blank? (str/split-lines (slurp path)))))
 
 (defn- same-table?
-  "Same header, same rows in any order (group-by does not preserve order)."
+  "Same header, same rows in any order."
   [expected actual]
   (and (= (first expected) (first actual))
        (= (sort (rest expected)) (sort (rest actual)))))
