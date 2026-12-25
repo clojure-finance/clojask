@@ -116,6 +116,7 @@
           (do
             (group-b (nil? b-roll)) ;; a rolling join compares b's values before formatting them
             (engine/start-join num-worker (:batch-size a) a output-dir exception
+                               (concat (map second a-keys) (when a-roll [a-roll]) a-index)
                                (join/joined-rows type limit a-keys a-roll a-index a-format b-groups b-roll (count b-index) b-format write-index)
                                out)))
         (finally

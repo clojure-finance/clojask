@@ -48,13 +48,6 @@
               rest (rest oprs)]
           (recur [(apply opr res)] rest))))))
 
-(defn eval-res-ne
-  "eval-res, or nil where that throws."
-  [row types formats operations index]
-  (try
-    (eval-res row types formats operations index)
-    (catch Exception _ nil)))
-
 (defn filter-check
   [filters types row]
   (if (= filters [])

@@ -3,6 +3,7 @@
    identical workers and one output, all in this JVM. It replaced Onyx in
    clojask 2.1."
   (:require [clojure.java.io :as io]
+            [clojure.string :as str]
             [clojask.api.aggregate :refer [start]]
             [clojask.groupby :as groupby]
             [clojask.utils :as u])
@@ -78,10 +79,27 @@
   [stage ^Throwable e]
   (ExecutionException. (format "[%s] (original error: %s)" stage (u/error-text e)) e))
 
+(defn- note-failure
+  "Add to failures, nil at first, that evaluating column i of row, one of
+   batch, threw e. :counts has the number of failures per column, :first the
+   first one, :row being its position in batch."
+  [failures batch row i e]
+  (-> (or failures
+          {:first {:row (count (take-while #(not (identical? row %)) batch))
+                   :cells row
+                   :column i
+                   :error e}})
+      (update-in [:counts i] (fnil inc 0))))
+
 (defn- row-worker
   "The work on one batch of rows: the columns at index of every row that
    passes the filters, evaluated and, if format? is true, formatted. Rows
-   that fail a filter are dropped."
+   that fail a filter are dropped. A nil in index stands for a column that is
+   not needed; its cells are nil.
+
+   Where evaluating a cell throws, the cell is nil, and the ::failures in the
+   metadata of the result tell (see note-failure); if exception is true, the
+   work throws instead."
   [df exception index format?]
   (let [col-info (:col-info df)
         operations (.getDesc col-info)
@@ -89,16 +107,26 @@
         formats (.getFormatter col-info)
         filters (.getFilters (:row-info df))
         index (vec index)
-        eval-res (if exception u/eval-res u/eval-res-ne)
-        value (if format?
-                (fn [row i] ((or (get formats i) str) (eval-res row types formats operations i)))
-                (fn [row i] (eval-res row types formats operations i)))]
+        evaluate (fn [row i] (u/eval-res row types formats operations i))
+        finish (if format?
+                 (fn [i value] ((or (get formats i) str) value))
+                 (fn [_ value] value))]
     (fn [batch]
-      (into []
-            (keep (fn [row]
-                    (when (u/filter-check filters types row)
-                      (mapv (fn [i] (value row i)) index))))
-            batch))))
+      (let [failures (volatile! nil)
+            value (if exception
+                    evaluate
+                    (fn [row i]
+                      (try
+                        (evaluate row i)
+                        (catch Exception e
+                          (vswap! failures note-failure batch row i e)
+                          nil))))
+            rows (into []
+                       (keep (fn [row]
+                               (when (u/filter-check filters types row)
+                                 (mapv (fn [i] (when i (finish i (value row i)))) index))))
+                       batch)]
+        (with-meta rows {::failures @failures})))))
 
 (defn- row-batches
   "An open for run: the rows of df in batches of batch-size."
@@ -106,6 +134,52 @@
   (fn []
     (let [{:keys [data close]} ((.getFunc df))]
       {:data (partition-all batch-size data) :close close})))
+
+(defn- shorten
+  [s]
+  (if (< 200 (count s)) (str (subs s 0 200) "...") s))
+
+(defn- warn-failures
+  "Print to *err* how many cells of df became nil because evaluating them
+   threw, and why the first one did."
+  [df {:keys [counts] {:keys [row cells column error]} :first}]
+  (let [col-info (:col-info df)
+        col-name (fn [i] (pr-str (get (.getIndexKey col-info) i)))
+        total (reduce + (vals counts))
+        ;; the columns with the most failures
+        listed (take 5 (sort-by (juxt (comp - val) key) counts))
+        others (- (count counts) (count listed))
+        ;; a row can be too short to have them all
+        inputs (mapv #(nth cells % nil) (first (get (.getDesc col-info) column)))]
+    (binding [*out* *err*]
+      (println (str "WARNING: " total (if (= 1 total) " value" " values")
+                    " could not be calculated and became empty: "
+                    (str/join ", " (map (fn [[i n]] (str n " in " (col-name i))) listed))
+                    (when (pos? others) (str " and more in " others " other column(s)"))
+                    ". The first was " (col-name column) " in data row " (inc row)
+                    ", calculated from " (shorten (pr-str inputs))
+                    " (error: " (shorten (u/error-text error)) ")."
+                    " With :exception true, compute stops at the first error.")))))
+
+(defn- run-rows
+  "run with the rows of df as the input and work a row-worker, followed by a
+   warning if there were failures, also when the job itself fails."
+  [num-work batch-size df work sink]
+  (let [failures (volatile! nil)
+        rows-before (volatile! 0)] ;; the batches arrive here in input order
+    (try
+      (run num-work (row-batches df batch-size) work
+           (fn [rows]
+             (when-let [{:keys [counts] :as new} (::failures (meta rows))]
+               (vswap! failures (fn [old]
+                                  (if old
+                                    (update old :counts #(merge-with + % counts))
+                                    (update-in new [:first :row] + @rows-before)))))
+             (vswap! rows-before + batch-size)
+             (sink rows)))
+      (finally
+        (when @failures
+          (warn-failures df @failures))))))
 
 (defn- prepare
   "(f), with a failure tagged as the preparing stage of stage."
@@ -132,10 +206,10 @@
   (let [work (prepare "compute" #(row-worker df exception index true))]
     (run-stage "compute"
                #(with-open [wtr (io/writer dist :append true)]
-                  (run num-work (row-batches df batch-size) work
-                       (fn [rows]
-                         (doseq [row rows]
-                           (out wtr (melt row)))))))
+                  (run-rows num-work batch-size df work
+                            (fn [rows]
+                              (doseq [row rows]
+                                (out wtr (melt row)))))))
     "success"))
 
 (defn start-aggre-only
@@ -147,10 +221,10 @@
         memo (volatile! (vec (repeat (count aggre-func) start)))]
     (run-stage "aggregate"
                (fn []
-                 (run num-work (row-batches df batch-size) work
-                      (fn [rows]
-                        (doseq [row rows]
-                          (vreset! memo (mapv (fn [[f i] prev] (f prev (nth row i))) aggre-func @memo)))))
+                 (run-rows num-work batch-size df work
+                           (fn [rows]
+                             (doseq [row rows]
+                               (vreset! memo (mapv (fn [[f i] prev] (f prev (nth row i))) aggre-func @memo)))))
                  ;; a memo still holding the start sentinel saw no rows: write an empty cell
                  (let [data (mapv (fn [m] (cond (identical? m start) [nil] (coll? m) m :else [m])) @memo)]
                    (when-not (apply = (map count data))
@@ -159,6 +233,12 @@
                      (doseq [row (apply map vector data)]
                        (out wtr [(u/gets row select)]))))))
     "success"))
+
+(defn- only
+  "The index for a row-worker that evaluates just the columns in needed and
+   leaves every column of df at its own position."
+  [df needed]
+  (map (set needed) (range (count (.getKeyIndex (:col-info df))))))
 
 (defn start-groupby
   "Add every row that passes the filters to the group of its key, keeping the
@@ -170,16 +250,17 @@
   [num-work batch-size df dist groupby-keys groupby-index exception & {:keys [format] :or {format false}}]
   (let [col-info (:col-info df)
         formatter (.getFormatter col-info)
-        work (prepare "groupby" #(row-worker df exception (range (count (.getKeyIndex col-info))) false))
+        needed (concat (map second groupby-keys) groupby-index)
+        work (prepare "groupby" #(row-worker df exception (only df needed) false))
         fill (fn [groups]
-               (run num-work (row-batches df batch-size) work
-                    (fn [rows]
-                      (doseq [row rows]
-                        (groupby/add-row groups
-                                         (groupby/group-key row groupby-keys)
-                                         (if format
-                                           (u/gets-format row groupby-index formatter)
-                                           (u/gets row groupby-index)))))))]
+               (run-rows num-work batch-size df work
+                         (fn [rows]
+                           (doseq [row rows]
+                             (groupby/add-row groups
+                                              (groupby/group-key row groupby-keys)
+                                              (if format
+                                                (u/gets-format row groupby-index formatter)
+                                                (u/gets row groupby-index)))))))]
     (run-stage "groupby"
                (if (string? dist)
                  #(let [groups (groupby/make-groups false)]
@@ -229,16 +310,17 @@
 
 (defn start-join
   "Append to dist the rows that (joined row) returns for every row of a that
-   passes the filters, in a's order."
-  [num-work batch-size a dist exception joined out]
-  (let [work (prepare "join" #(row-worker a exception (range (count (.getKeyIndex (:col-info a)))) false))]
+   passes the filters, in a's order. joined finds every column of a at its
+   own position, but only those in needed have their values."
+  [num-work batch-size a dist exception needed joined out]
+  (let [work (prepare "join" #(row-worker a exception (only a needed) false))]
     (run-stage "join"
                #(with-open [wtr (io/writer dist :append true)]
-                  (run num-work (row-batches a batch-size) work
-                       (fn [rows]
-                         (doseq [row rows]
-                           (when-let [rows (seq (joined row))]
-                             (out wtr rows)))))))
+                  (run-rows num-work batch-size a work
+                            (fn [rows]
+                              (doseq [row rows]
+                                (when-let [rows (seq (joined row))]
+                                  (out wtr rows)))))))
     "success"))
 
 (defn start-outer
