@@ -64,6 +64,20 @@
     (is (thrown-with-msg? TypeException #"non-existent" (ck/left-join a b ["Employee"] ["Nope"])))
     (is (thrown-with-msg? TypeException #"non-existent" (ck/rolling-join-forward a b ["Nope"] ["Employee"] "UpdateDate" "UpdateDate")))))
 
+(deftest joins-reject-malformed-keys
+  (let [df #(ck/dataframe input)]
+    (doseq [keys [nil [["Employee" "Salary" "Department"]]]]
+      (is (thrown-with-msg? TypeException #"keys format" (ck/inner-join (df) (df) keys keys))
+          "used to join every row with every row"))))
+
+(deftest calculated-columns-have-limits
+  (let [df (ck/operate (ck/dataframe input) str ["Employee" "Salary"] "both")
+        names (ck/get-col-names df)]
+    (is (thrown-with-msg? TypeException #"both already exists" (ck/operate df str ["Employee"] "both")))
+    (is (thrown-with-msg? OperationException #"not columns of the input" (ck/operate df str ["both" "Salary"] "more")))
+    (is (thrown-with-msg? OperationException #"both is calculated" (ck/set-type df "both" "int")))
+    (is (= names (ck/get-col-names df)))))
+
 (deftest rename-col-refuses-existing-name
   (let [df (ck/dataframe input)
         names (ck/get-col-names df)]

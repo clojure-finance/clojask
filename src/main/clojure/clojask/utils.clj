@@ -38,7 +38,9 @@
        index))
 
 (defn eval-res
-  [row types formats operations index]
+  "The value of the column at index for row: its input cells, parsed, then
+   passed through its operations."
+  [row types operations index]
   (let [opr-vec (get operations index)
         vals (get-val row types (first opr-vec))]
     (loop [res vals oprs (rest opr-vec)]
@@ -49,18 +51,10 @@
           (recur [(apply opr res)] rest))))))
 
 (defn filter-check
+  "Whether row passes every filter, a pair of a predicate and the indices of
+   its columns."
   [filters types row]
-  (if (= filters [])
-    true
-    (loop [filters filters]
-      (let [com (first filters)
-            rem (rest filters)]
-        (if (= com nil)
-          true
-          (do
-            (if (apply (first com) (get-val row types (nth com 1)))
-              (recur rem)
-              false)))))))
+  (every? (fn [[predicate index]] (apply predicate (get-val row types index))) filters))
 
 (defn- date-functions
   "The parser and formatter of a date column. Without a pattern the format
@@ -98,15 +92,11 @@
 
 (defn is-in
   [col dataframe]
-  (if (contains? (.getKeyIndex (:col-info dataframe)) col)
-    true
-    false))
+  (contains? (.getKeyIndex (:col-info dataframe)) col))
 
 (defn is-out
   [col dataframe]
-  (if (contains? (.getKeyIndex (:col-info dataframe)) col)
-    false
-    true))
+  (not (is-in col dataframe)))
 
 (defn are-in
   "return should be [] if all in"
@@ -216,6 +206,8 @@
       (throw (Exception.)))))
 
 (defn proc-groupby-key
+  "The keys given to group-by or a join as [function column-name] pairs, the
+   function nil if there is none; nil if input is malformed."
   [input]
   (try
     (if (coll? input)
@@ -228,7 +220,7 @@
       (if (string? input)
         [[nil input]]
         nil))
-    (catch Exception e nil)))
+    (catch Exception _ nil)))
 
 (defn encode-str
   "The URL-safe Base64 of s."

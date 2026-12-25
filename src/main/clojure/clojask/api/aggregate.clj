@@ -33,31 +33,26 @@
 
 ;; multi-row aggregation functions
 
-(defn smallest3
-  "return the smallest three entries"
-  [a b]
-  (cond
-    (= start a) [b]
-    :else (take 3 (sort (conj a b)))))
-
 (defn smallestk
   "return the smallest k entries (the performance is better with smaller k)"
   [a b k]
-  (cond
-    (= start a) [b]
-    :else (take k (sort (conj a b)))))
+  (if (= start a)
+    [b]
+    (take k (sort (conj a b)))))
 
-(defn largest3
-  "return the largest three entries"
+(defn smallest3
+  "return the smallest three entries"
   [a b]
-  (cond
-    (= start a) [b]
-    :else (take 3 (sort (fn [a b] (compare b a)) (conj a b)))))
+  (smallestk a b 3))
 
 (defn largestk
   "return the largest k entries (the performance is better with smaller k)"
   [a b k]
-  (cond
-    (= start a) [b]
-    :else (take k (sort (fn [a b] (compare b a)) (conj a b)))))
+  (if (= start a)
+    [b]
+    (take k (sort #(compare %2 %1) (conj a b)))))
 
+(defn largest3
+  "return the largest three entries"
+  [a b]
+  (largestk a b 3))

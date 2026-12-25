@@ -7,13 +7,12 @@
             [clojask.engine :as engine]
             [clojask.groupby :as groupby]
             [clojask.join :as join]
-            [clojure.java.io :as io]
             [clojask.utils :as u])
   (:import [clojask.classes.DataFrame GenDFIntf]))
 
 ;; ============= Below is the definition for the joineddataframe ================
 (definterface JDFIntf
-  (compute [^int num-worker ^String output-dir ^boolean exception ^boolean order select ifheader out inmemory]))
+  (compute [^int num-worker ^String output-dir ^boolean exception select out inmemory]))
 
 (defrecord JoinedDataFrame
            [^clojask.classes.DataFrame.DataFrame a
@@ -25,8 +24,7 @@
             type
             limit
             prefix
-            swapped
-            output-func]
+            swapped]
 
   GenDFIntf
 
@@ -49,18 +47,6 @@
         (concat b-col-header a-col-header)
         (concat a-col-header b-col-header))))
 
-  (getOutput
-    [this]
-    (deref output-func))
-
-  (printCol
-    ;; print column names, called by compute
-    [this output-path selected-index out]
-    (let [col-set (if (= selected-index [nil]) (.getColNames this) (mapv (vec (.getColNames this)) selected-index))]
-      (let [wrtr (if output-path (io/writer output-path) nil)]
-        ((or out (.getOutput this)) wrtr [col-set])
-        (if output-path (.close wrtr)))))
-
   (preview
     [this sample-size output-size format]
     (let [data-a (.preview a sample-size output-size format)
@@ -77,7 +63,7 @@
   JDFIntf
 
   (compute
-    [this ^int num-worker ^String output-dir ^boolean exception ^boolean order select ifheader out inmemory]
+    [this ^int num-worker ^String output-dir ^boolean exception select out inmemory]
     (let [select (if (coll? select) select [select])
           na (count (.getKeyIndex (.col-info a)))
           ;; the internal index of each column in getColNames order: internal
@@ -104,7 +90,6 @@
           b-groups (groupby/make-groups inmemory)
           group-b (fn [format] (engine/start-groupby num-worker (:batch-size b) b b-groups b-keys b-index exception :format format))]
       (try
-        (if (= ifheader true) (.printCol this output-dir select out))
         (if (= type 3) ;; outer join
           (let [a-groups (groupby/make-groups inmemory)]
             (try

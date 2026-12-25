@@ -39,13 +39,12 @@
 (definterface GenDFIntf
   (checkInputPathClash [path] "check if paths clashes with dataframes a/b input path")
   (getColNames [] "get the names of all the columns")
-  (printCol [output-path selected-col out] "print column names to output file")
-  (getOutput [])
   (preview [sample-size output-size format] "quickly return a vector of maps about the resultant dataframe"))
 
 (definterface DFIntf
   (getPath [] "get input path of dataframe")
   (getFunc [] "get the input lazy function of the dataframe")
+  (getOutput [] "get the output function that matches the input's format")
   (operate [operation colName] "operate an operation to column and replace in place")
   (operate [operation colName newCol] "operate an operation to column and add the result as new column")
   (setType [type colName] "types supported: int double string date")
@@ -58,9 +57,9 @@
   (groupby [a] "group the dataframe by the key(s)")
   (aggregate [a c b] "aggregate the group-by result by the function")
   (filter [cols predicate])
-  (compute [^int num-worker ^String output-dir ^boolean exception ^boolean order select melt ifheader out])
-  (computeGroupAggre [^int num-worker ^String output-dir ^boolean exception select ifheader out inmemory])
-  (computeAggre [^int num-worker ^String output-dir ^boolean exception select ifheader out])
+  (compute [^int num-worker ^String output-dir ^boolean exception select melt out])
+  (computeGroupAggre [^int num-worker ^String output-dir ^boolean exception select out inmemory])
+  (computeAggre [^int num-worker ^String output-dir ^boolean exception select out])
   (sort [a b] "sort the dataframe based on columns")
   (addFormatter [a b] "format the column as the last step of the computation")
   (previewDF [] "preview function used for error predetection")
@@ -93,10 +92,6 @@
       (when (and path (some same? paths))
         (throw (OperationException. "Output path should be different from input path of dataframe argument.")))))
 
-  (getOutput
-    [this]
-    (deref output-func))
-
   (getColNames
     [this]
     (if (and (= 0 (count (.getGroupbyKeys (:row-info this)))) (= 0 (count (.getAggreNewKeys (:row-info this)))))
@@ -107,14 +102,6 @@
         ;; if aggregate
       (.getAggreColNames this)))
 
-  (printCol
-    ;; print column names, called by compute, computeAggre and computeGroupByAggre
-    [this output-path selected-index out]
-    (let [col-set (if (= selected-index [nil]) (.getColNames this) (mapv (vec (.getColNames this)) selected-index))]
-      (let [wrtr (if output-path (io/writer output-path) nil)]
-        ((or out (.getOutput this)) wrtr [col-set])
-        (if output-path (.close wrtr)))))
-
   (preview
     [this sample-size return-size format]
     (cond (not (and (integer? sample-size) (integer? return-size)))
@@ -122,14 +109,9 @@
     (preview/preview this sample-size return-size format))
 
   (compute
-    [this ^int num-worker ^String output-dir ^boolean exception ^boolean order select melt ifheader out]
-    (let [key-index (.getKeyIndex (:col-info this))
-          view (vec (.getColIndex this))
-          select (if (coll? select) select [select])
-          index (if (= select [nil]) view (keep key-index select))]
-      (assert (or (= (count select) (count index)) (= select [nil])) "Must select existing columns; get-col-names lists them.")
-      ;; printCol takes positions in getColNames, which lists the view
-      (if (= ifheader true) (.printCol this output-dir (mapv #(.indexOf view %) index) out))
+    [this ^int num-worker ^String output-dir ^boolean exception select melt out]
+    (let [select (if (coll? select) select [select])
+          index (if (= select [nil]) (.getColIndex this) (mapv (.getKeyIndex (:col-info this)) select))]
       (engine/start-compute num-worker batch-size this output-dir exception index melt out)))
 
   DFIntf
@@ -142,19 +124,23 @@
     [this]
     func)
 
-  (operate ;; has assert
+  (getOutput
+    [this]
+    output-func)
+
+  (operate
     [this operation colName]
-    (if (nil? (.operate col-info operation colName))
-      this ; "success"
-      (throw (OperationException. "operate"))))
+    (.operate col-info operation colName)
+    this)
 
   (operate
     [this operation colNames newCol]
     (cond (not (= java.lang.String (type newCol)))
-          (throw (TypeException.  "New column should be a string.")))
-    (if (nil? (.operate col-info operation colNames newCol))
-      this
-      (throw (OperationException. "Error in running operate."))))
+          (throw (TypeException.  "New column should be a string."))
+          (u/is-in newCol this)
+          (throw (TypeException. (str "Column " newCol " already exists."))))
+    (.operate col-info operation colNames newCol)
+    this)
 
   (groupby
     [this key]
@@ -165,9 +151,8 @@
       (cond (not (= 0 (count (u/are-in keys this))))
             (throw (TypeException. "Input includes non-existent column name(s).")))
       (let [keys (mapv (fn [_] [(first _) (get (.getKeyIndex col-info) (nth _ 1))]) input)]
-        (if (nil? (.groupby row-info keys))
-          this
-          (throw (OperationException. "groupby"))))))
+        (.groupby row-info keys)
+        this)))
 
   (aggregate
     [this func old-key new-key]
@@ -176,9 +161,8 @@
     (cond (not (= 0 (count (u/are-out new-key this))))
           (throw (TypeException. "New keys should not be existing column names.")))
     (let [old-key (mapv (fn [_] (get (.getKeyIndex col-info) _)) old-key)]
-      (if (nil? (.aggregate row-info func old-key new-key))
-        this
-        (throw (OperationException. "aggregate")))))
+      (.aggregate row-info func old-key new-key)
+      this))
 
   (filter
     [this cols predicate]
@@ -188,9 +172,8 @@
           indices (map (fn [_] (get (.getKeyIndex (:col-info this)) _)) cols)]
       (cond (not= [] (u/are-in cols this))
             (throw (TypeException. "Input includes non-existent column name(s).")))
-      (if (nil? (.filter row-info indices predicate))
-        this
-        (throw (OperationException. "filter")))))
+      (.filter row-info indices predicate)
+      this))
 
   (getColIndex
     [this]
@@ -261,9 +244,8 @@
     [this parser colName]
     (cond (not (u/is-in colName this))
           (throw (TypeException. "Input includes non-existent column name(s).")))
-    (if (nil? (.setType col-info parser colName))
-      this
-      (throw (OperationException. "Error in running setParser."))))
+    (.setType col-info parser colName)
+    this)
 
   (addFormatter
     [this format col]
@@ -273,7 +255,7 @@
     this)
 
   (computeAggre
-    [this ^int num-worker ^String output-dir ^boolean exception select ifheader out]
+    [this ^int num-worker ^String output-dir ^boolean exception select out]
     (let [aggre-keys (.getAggreFunc row-info)
           select (if (coll? select) select [select])
           select (if (= select [nil])
@@ -285,12 +267,11 @@
           ;; the columns that they need
           index (into [] (comp (map second) (distinct)) aggre-func)
           aggre-func (mapv (fn [[func i]] [func (.indexOf index i)]) aggre-func)]
-      (if (= ifheader true) (.printCol this output-dir select out))
       (engine/start-aggre-only num-worker batch-size this output-dir exception aggre-func index
                                (mapv #(.indexOf used %) select) out)))
 
   (computeGroupAggre
-    [this ^int num-worker ^String output-dir ^boolean exception select ifheader out inmemory]
+    [this ^int num-worker ^String output-dir ^boolean exception select out inmemory]
     (let [groupby-keys (.getGroupbyKeys row-info)
           aggre-keys (.getAggreFunc row-info)
           key-count (count groupby-keys)
@@ -312,7 +293,6 @@
         (if (= aggre-keys [])
           (println (str "Since the dataframe is only grouped by but not aggregated, the result will be the same as to choose the distinct values of "
                         "the groupby keys.")))
-        (if (= ifheader true) (.printCol this output-dir select out))
         (engine/start-aggre num-worker this groups output-dir aggre-func index formatter out)
         (finally
           (groupby/delete-groups groups)))))

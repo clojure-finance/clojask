@@ -98,4 +98,3 @@
   "return the largest k entries (the performance is better with smaller k)"
   [list k]
   (reduce (fn [a b] (agg/largestk a b k)) agg/start list))
-

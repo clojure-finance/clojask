@@ -71,11 +71,10 @@
   (operate
     [this operation col]
     (.copy this)
-    (if (contains? key-index col)
-      (do
-        (set! col-dsp (assoc col-dsp (get key-index col) (conj (get col-dsp (get key-index col)) operation)))
-        nil)
-      (throw (OperationException. "Column name passed to operate not found"))))
+    (when-not (contains? key-index col)
+      (throw (OperationException. "Column name passed to operate not found")))
+    (set! col-dsp (update col-dsp (get key-index col) conj operation))
+    nil)
 
   (operate
     [this operation col newCol]
@@ -84,27 +83,21 @@
                 col
                 [col])
           external (vec (filter (fn [_] (not (.contains col-keys _))) col))]
-      (if (= (count external) 0)
-        (if (contains? key-index newCol)
-          (str newCol " is already exist")
-          (do
-            (set! key-index (assoc key-index newCol (count key-index)))
-            (set! index-key (assoc index-key (count index-key) newCol))
-            (set! col-dsp (assoc col-dsp (get key-index newCol) (conj [(vec (map (fn [_] (get key-index _)) col))] operation)))
-            (when col-view (set! col-view (conj col-view (get key-index newCol))))
-            nil))
-        (do
-          (throw (OperationException. (str external " are not original column names")))))))
+      (when-not (= [] external)
+        (throw (OperationException. (str external " are not columns of the input; a new column cannot be calculated from another calculated one."))))
+      (set! key-index (assoc key-index newCol (count key-index)))
+      (set! index-key (assoc index-key (count index-key) newCol))
+      (set! col-dsp (assoc col-dsp (get key-index newCol) [(mapv key-index col) operation]))
+      (when col-view (set! col-view (conj col-view (get key-index newCol))))
+      nil))
 
   (setType
     [this operation col]
     (.copy this)
-    (if (.contains col-keys col)
-      ;; if this column has been assigned a type
-      (do
-        (set! col-type (assoc col-type (get key-index col)  operation))
-        nil)
-      (throw (OperationException. "Column name passed to setType not found"))))
+    (when-not (.contains col-keys col)
+      (throw (OperationException. (str "Column " col " is calculated, so it cannot be parsed; only columns of the input can."))))
+    (set! col-type (assoc col-type (get key-index col) operation))
+    nil)
 
   (setFormatter
     [this format col]

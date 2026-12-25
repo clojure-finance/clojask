@@ -43,29 +43,20 @@
 
 (defn print-df
   [dataframe & [sample-size return-size]]
-  (assert (or (= (type dataframe) clojask.classes.DataFrame.DataFrame) (= (type dataframe) clojask.classes.JoinedDataFrame.JoinedDataFrame)) "Please input a clojask dataframe.")
-  (if (= (type dataframe) clojask.classes.DataFrame.DataFrame)
-    (let [data (.preview dataframe (or sample-size 1000) (+ 1 (or return-size 10)) false)
-          tmp (first data)
-          key (keys tmp)
-          types (zipmap key (map u/get-type-string-vec (map #(for [row data] (get row %)) key)))
-          omit (zipmap key (repeat "..."))
-          ;; preview fetched one row more than is shown, to know whether to print "..."
-          data (if (> (count data) (or return-size 10))
-                 (conj (vec (take (or return-size 10) data)) omit)
-                 (vec data))
-          data (into [types] data)
-          header (.getColNames dataframe)]
-      (pprint/print-table header data))
-    (do
-      (let [data (.preview dataframe (or sample-size 1000) (inc (or return-size 10)) false)
-            key (keys (first data))
-            types (zipmap key (map u/get-type-string-vec (map #(for [row data] (get row %)) key)))
-            omit (zipmap key (repeat "..."))
-            header (.getColNames dataframe)
-            types (conj [types] omit)
-            ]
-        (pprint/print-table header types))
+  (assert (or (instance? DataFrame dataframe) (instance? JoinedDataFrame dataframe)) "Please input a clojask dataframe.")
+  (let [return-size (or return-size 10)
+        header (.getColNames dataframe)
+        ;; one row more than is shown, to know whether to print "..."
+        data (.preview dataframe (or sample-size 1000) (inc return-size) false)
+        types (into {} (map (fn [col] [col (u/get-type-string-vec (map #(get % col) data))])) header)
+        omit (zipmap header (repeat "..."))
+        joined? (instance? JoinedDataFrame dataframe)]
+    (pprint/print-table header
+                        (cond
+                          joined? [types omit]
+                          (> (count data) return-size) (concat [types] (take return-size data) [omit])
+                          :else (cons types data)))
+    (when joined?
       (println "The content of joined dataframe is not available for preview."))))
 
 (defn- generate-col
@@ -99,7 +90,7 @@
       (.init col-info col-names)
       (when-let [close (:close probe)] (close))
       (DataFrame. path (or (:paths probe) (when path [path])) func 300 col-info (RowInfo. [] [] [] [] {})
-                  (:size probe) (atom output-func) if-header))
+                  (:size probe) output-func if-header))
     (catch Exception e
       (throw (TypeException. (str "Error in initializing the dataframe. (original error: " (u/error-text e) ")") e)))))
 
@@ -130,7 +121,7 @@
   (let [old-key (if (coll? old-key)
                   old-key
                   [old-key])
-        new-key (if (coll? new-key) ;; to do
+        new-key (if (coll? new-key)
                   new-key
                   (if (not= new-key nil)
                     [new-key]
@@ -138,8 +129,7 @@
                           bgn-idx (+ (str/index-of func-str "$") 1)
                           end-idx (str/index-of func-str "@" bgn-idx)
                           col-func-str (subs func-str bgn-idx end-idx)]
-                          (mapv (fn [_] (str col-func-str "(" _ ")")) old-key))
-                    ))]
+                      (mapv (fn [_] (str col-func-str "(" _ ")")) old-key))))]
     (cond (not= (count old-key) (count new-key))
           (throw (TypeException. "The number of new keys should equal the number of columns to aggregate.")))
     (let [result (.aggregate this func old-key new-key)]
@@ -179,7 +169,8 @@
     (throw (TypeException. "First two arguments should be Clojask dataframes.")))
   (let [indexed (fn [df keys]
                   (mapv (fn [[func col]] [func (get (.getKeyIndex (:col-info df)) col)])
-                        (u/proc-groupby-key keys)))
+                        (or (u/proc-groupby-key keys)
+                            (throw (TypeException. "The join keys format is not correct.")))))
         a-keys (indexed a a-keys)
         b-keys (indexed b b-keys)
         grouped? (fn [df] (or (not= (.getAggreFunc (:row-info df)) []) (not= (.getGroupbyKeys (:row-info df)) [])))
@@ -200,11 +191,10 @@
   "An inner (type 1) or outer (type 3) join, which groups the smaller
    dataframe: record b. swapped says that this is the caller's first."
   [type a b a-keys b-keys col-prefix]
-  (let [[a b a-keys b-keys] (join-args a b a-keys b-keys col-prefix)
-        output (atom (.getOutput a))]
+  (let [[a b a-keys b-keys] (join-args a b a-keys b-keys col-prefix)]
     (if (>= (compare (:size a) (:size b)) 0)
-      (JoinedDataFrame. a b a-keys b-keys nil nil type nil col-prefix false output)
-      (JoinedDataFrame. b a b-keys a-keys nil nil type nil (vec (reverse col-prefix)) true output))))
+      (JoinedDataFrame. a b a-keys b-keys nil nil type nil col-prefix false)
+      (JoinedDataFrame. b a b-keys a-keys nil nil type nil (vec (reverse col-prefix)) true))))
 
 (defn- rolling-join
   "A forward (type 4) or backward (type 5) rolling join."
@@ -216,7 +206,7 @@
         b-roll (get (.getKeyIndex (:col-info b)) b-roll)]
     (when-not (and a-roll b-roll)
       (throw (TypeException. "Rolling keys include non-existent column name(s).")))
-    (JoinedDataFrame. a b a-keys b-keys a-roll b-roll type limit col-prefix false (atom (.getOutput a)))))
+    (JoinedDataFrame. a b a-keys b-keys a-roll b-roll type limit col-prefix false)))
 
 (defn inner-join
   [a b a-keys b-keys & {:keys [col-prefix] :or {col-prefix ["1" "2"]}}]
@@ -225,13 +215,13 @@
 (defn left-join
   [a b a-keys b-keys & {:keys [col-prefix] :or {col-prefix ["1" "2"]}}]
   (let [[a b a-keys b-keys] (join-args a b a-keys b-keys col-prefix)]
-    (JoinedDataFrame. a b a-keys b-keys nil nil 2 nil col-prefix false (atom (.getOutput a)))))
+    (JoinedDataFrame. a b a-keys b-keys nil nil 2 nil col-prefix false)))
 
 (defn right-join
   "A left join of b with a: b's rows in order, b's columns first."
   [a b a-keys b-keys & {:keys [col-prefix] :or {col-prefix ["1" "2"]}}]
   (let [[a b a-keys b-keys] (join-args a b a-keys b-keys col-prefix)]
-    (JoinedDataFrame. b a b-keys a-keys nil nil 2 nil (vec (reverse col-prefix)) false (atom (.getOutput a)))))
+    (JoinedDataFrame. b a b-keys a-keys nil nil 2 nil (vec (reverse col-prefix)) false)))
 
 (defn outer-join
   [a b a-keys b-keys & {:keys [col-prefix] :or {col-prefix ["1" "2"]}}]
@@ -246,7 +236,7 @@
   (rolling-join 5 a b a-keys b-keys a-roll b-roll col-prefix limit))
 
 (defn compute
-  [this num-worker output-dir & {:keys [exception order output select exclude melt header in-memory] :or {exception false order false output nil select nil exclude nil melt vector header true in-memory false}}]
+  [this num-worker output-dir & {:keys [exception output select exclude melt header in-memory] :or {exception false output nil select nil exclude nil melt vector header true in-memory false}}]
   (assert (or (nil? select) (nil? exclude)) "Can only specify either of select or exclude")
   (cond (not (integer? num-worker))
         (throw (TypeException. "Number of workers should be an integer.")))
@@ -256,26 +246,25 @@
         (throw (OperationException. "Max number of worker nodes is 8.")))
   (cond (not (or (nil? output-dir) (string? output-dir)))
         (throw (TypeException. "Output path should be a string, or nil for none.")))
-  ;; check if output-dir clashes with input file path
   (.checkInputPathClash this output-dir)
-  ;; check which type of dataframe this is
   (let [exclude (if (coll? exclude) exclude [exclude])
         select (if select select (if (not= [nil] exclude) (doall (remove (fn [item] (.contains exclude item)) (.getColNames this))) nil))
-        ;; :header is true (the dataframe's own column names), false (no
+        ;; :header is true (the names of the selected columns), false (no
         ;; header row) or a collection of names that replaces them.
-        custom-header (when (coll? header) header)
-        header (if custom-header false header)
+        header (cond
+                 (coll? header) header
+                 (true? header) (vec (cond (nil? select) (.getColNames this) (coll? select) select :else [select])))
         ret (atom (transient []))
         output-format (when output-dir (clojask-io.core/infer-format output-dir))
         ;; Excel output is collected in memory and written with write-excel
         ;; at the end; a custom :output function still gets a file writer
         excel-path (when (and output-dir (nil? output) (clojask-io.core/is-excel output-dir)) output-dir)
         output-func (if (and output-dir (not excel-path))
-                      ;; every dataframe has an initial output function
+                      ;; the input's own output function keeps its separator
                       (if (and (= (type this) clojask.classes.DataFrame.DataFrame) (.getPath this) (= output-format (clojask-io.core/infer-format (.getPath this))))
                         (or output (.getOutput this))
                         (or output (output/get-output-func output-format)))
-                      (fn [wtr seq] (doseq [row seq] (reset! ret (conj! (deref ret) row)))))
+                      (fn [_ seq] (doseq [row seq] (reset! ret (conj! (deref ret) row)))))
         ;; all validation must pass before init-file deletes the output file
         _ (assert (not= select []) "Must select at least 1 column")
         _ (assert (or (= melt vector) (and (= (type this) clojask.classes.DataFrame.DataFrame) (= (.getGroupbyKeys (:row-info this)) []) (= (.getAggreFunc (:row-info this)) []))) "melt is not applicable to this dataframe")
@@ -287,31 +276,25 @@
         _ (when (and excel-path (not= output-format "xlsx"))
             (throw (TypeException. (str "Excel output is written as .xlsx only, so " output-dir " cannot be written. Use a .xlsx path."))))
         _ (u/init-file output-dir)
-        output-dir (if excel-path ".clojask/tmp.csv" (or output-dir ".clojask/tmp.csv"))] ;; fake one 
-    (when custom-header
+        output-dir (if excel-path ".clojask/tmp.csv" (or output-dir ".clojask/tmp.csv"))] ;; tmp.csv stays empty
+    (when header
       (with-open [wrtr (io/writer output-dir)]
-        (output-func wrtr [custom-header])))
-    (if (= (type this) clojask.classes.DataFrame.DataFrame)
-      (if (and (= (.getGroupbyKeys (:row-info this)) []) (= (.getAggreFunc (:row-info this)) []))
-        (do ;; simple compute
-          (.compute this num-worker output-dir exception order select melt header output-func)
-          ) ;; return output dataframe
-        (if (not= (.getGroupbyKeys (:row-info this)) [])
-          (do ;; groupby-aggre
-            (.computeGroupAggre this num-worker output-dir exception select header output-func in-memory))
-          (do ;; aggre
-            (.computeAggre this num-worker output-dir exception select header output-func))))
-      (if (= (type this) clojask.classes.JoinedDataFrame.JoinedDataFrame)
-        (do ;; join
-          (.compute this num-worker output-dir exception order select header output-func in-memory)
-          )
-        (throw (TypeException. "Must compute on a clojask dataframe or joined dataframe"))))
+        (output-func wrtr [header])))
+    (cond
+      (instance? JoinedDataFrame this)
+      (.compute this num-worker output-dir exception select output-func in-memory)
+      (not= [] (.getGroupbyKeys (:row-info this)))
+      (.computeGroupAggre this num-worker output-dir exception select output-func in-memory)
+      (not= [] (.getAggreFunc (:row-info this)))
+      (.computeAggre this num-worker output-dir exception select output-func)
+      :else
+      (.compute this num-worker output-dir exception select melt output-func))
     (cond
       excel-path
       (do (output/write-excel excel-path "Sheet1" (persistent! (deref ret)))
-          (dataframe (fn [] (read-excel excel-path "Sheet1" :stat true)) :if-header (boolean (or custom-header header))))
+          (dataframe (fn [] (read-excel excel-path "Sheet1" :stat true)) :if-header (some? header)))
       (not= output-dir ".clojask/tmp.csv")
-      (dataframe output-dir :if-header (boolean (or custom-header header)))
+      (dataframe output-dir :if-header (some? header))
       :else
       (persistent! (deref ret)))))
 

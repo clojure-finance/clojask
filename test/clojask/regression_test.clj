@@ -442,6 +442,16 @@
     (is (= [["$13"]] (rows df)))
     (is (= [{"inc(v)" "$13"}] (ck/preview df 10 10 :format true)))))
 
+(deftest preview-aggregates-the-whole-sample
+  (let [df #(doto (ck/dataframe (fn [] (cons ["k" "v"] (for [i (range 100)] [(str "k" (mod i 20)) (str i)]))))
+              (ck/set-type "v" "int"))
+        groups (doto (df) (ck/group-by "k") (ck/aggregate gb/max "v" "max"))]
+    (testing "return-size limits the result, not the rows that are aggregated"
+      (is (= [{"max" 99}] (ck/preview (ck/aggregate (df) agg/max "v" "max") 1000 10)))
+      (is (= [{"k" "k0" "max" 80} {"k" "k1" "max" 81}] (ck/preview groups 1000 2))))
+    (testing "groups come in the order of compute"
+      (is (= (map first (rows groups)) (map #(get % "k") (ck/preview groups 1000 100)))))))
+
 (deftest select-aggregates-of-a-whole-dataframe
   (let [df #(doto (ck/dataframe (fn [] [["x" "y" "z"] ["1" "2" "3"] ["4" "5" "6"]]))
               (ck/aggregate agg/max ["x" "y" "z"] ["mx" "my" "mz"]))]

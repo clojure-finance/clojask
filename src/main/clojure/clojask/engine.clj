@@ -107,7 +107,7 @@
         formats (.getFormatter col-info)
         filters (.getFilters (:row-info df))
         index (vec index)
-        evaluate (fn [row i] (u/eval-res row types formats operations i))
+        evaluate (fn [row i] (u/eval-res row types operations i))
         finish (if format?
                  (fn [i value] ((or (get formats i) str) value))
                  (fn [_ value] value))]
@@ -200,7 +200,7 @@
       (throw (stage-error (str "run stage (" stage ")") e)))))
 
 (defn start-compute
-  "Compute df into dist, appending after the header that DataFrame.compute
+  "Compute df into dist, appending after the header that dataframe/compute
    may have written. Output is always in input order."
   [num-work batch-size df dist exception index melt out]
   (let [work (prepare "compute" #(row-worker df exception index true))]
