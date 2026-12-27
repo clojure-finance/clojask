@@ -1,5 +1,8 @@
 (ns clojask.api.gb-aggregate
-  "Aggregation functions for group-by: each takes a group's values."
+  "Aggregation functions for group-by: each takes a group's values. The ones
+   that only need a running value (see running and running-aggregate) also
+   aggregate a whole dataframe, as those of clojask.api.aggregate do, which
+   in turn work in a group-by."
   (:require [clojask.api.aggregate :as agg])
   (:refer-clojure :exclude [max min count]))
 
@@ -112,11 +115,48 @@
                (finish (reduce step (init (first values)) (rest values))))
     {::runner {:first init :step step :result finish}}))
 
+(def ^:private reducers
+  "The functions of clojask.api.aggregate, which take the result so far,
+   agg/start at first, and the next value, in the form of running."
+  (into {}
+        (map (fn [f] [f {:first #(f agg/start %) :step f :result identity}]))
+        [agg/max agg/min agg/sum agg/count agg/smallest3 agg/largest3]))
+
+(defn made-running?
+  "Whether f was made by running-aggregate."
+  [f]
+  (some? (::runner (meta f))))
+
+(declare smallest3 largest3)
+
 (defn runner
   "What a one-pass group-by needs to know of f, {:first :step :result}, if f
-   is in running or was made by running-aggregate; else nil."
+   is in running, was made by running-aggregate or is a given function of
+   clojask.api.aggregate; else nil."
   [f]
-  (or (running f) (::runner (meta f))))
+  (or (running f)
+      (::runner (meta f))
+      (reducers f)
+      (condp identical? f
+        smallest3 (reducers agg/smallest3)
+        largest3 (reducers agg/largest3)
+        nil)))
+
+(defn reducer-runner
+  "runner for the aggregate of a whole dataframe, where no rows are kept: a
+   function f that has none is taken for a reducer like those of
+   clojask.api.aggregate."
+  [f]
+  (or (runner f)
+      {:first #(f agg/start %) :step f :result identity}))
+
+(defn of-values
+  "f as a function of all the values of a group: a given function of
+   clojask.api.aggregate reduces them, any other function is one already."
+  [f]
+  (if (reducers f)
+    (fn [values] (reduce f agg/start values))
+    f))
 
 ;; multi-row aggregation functions
 

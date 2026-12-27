@@ -24,25 +24,37 @@
               val))) indices)
   )
 
-(defn get-val
-  [row types index]
-  (map (fn [_] (if-let [parser (get types _)]
-                 (parser (nth row _))
-                 (nth row _)))
-       index))
+(defn evaluator
+  "A function from a row to the value of the column at index: its input
+   cells, parsed, then passed through its operations. The first operation
+   gets every input cell, each further one the value so far. Made once for
+   many rows, so that a cell costs no lookups of what to do with it."
+  [types operations index]
+  (let [[inputs & oprs] (get operations index)
+        cell (fn [i]
+               (if-let [parser (get types i)]
+                 (fn [row] (parser (nth row i)))
+                 (fn [row] (nth row i))))
+        cells (mapv cell inputs)
+        input (case (count cells)
+                0 (constantly nil)
+                1 (first cells)
+                (if oprs
+                  (let [opr (first oprs)]
+                    (fn [row] (apply opr (map #(% row) cells))))
+                  (first cells)))
+        ;; the operations that get one value
+        oprs (vec (if (< 1 (count cells)) (rest oprs) oprs))]
+    (case (count oprs)
+      0 input
+      1 (let [opr (nth oprs 0)]
+          (fn [row] (opr (input row))))
+      (fn [row] (reduce (fn [value opr] (opr value)) (input row) oprs)))))
 
 (defn eval-res
-  "The value of the column at index for row: its input cells, parsed, then
-   passed through its operations."
+  "The value of the column at index for row; see evaluator."
   [row types operations index]
-  (let [opr-vec (get operations index)
-        vals (get-val row types (first opr-vec))]
-    (loop [res vals oprs (rest opr-vec)]
-      (if (= (count oprs) 0)
-        (first res)
-        (let [opr (first oprs)
-              rest (rest oprs)]
-          (recur [(apply opr res)] rest))))))
+  ((evaluator types operations index) row))
 
 (defn calculated-columns
   "The indices of the columns that operate added, as a set: those that are
@@ -231,16 +243,23 @@
         (finally
           (io/delete-file temp true))))))
 
+(def ^:private worker-outputs
+  "The output functions that in-workers marked. Not their metadata: a
+   function with metadata is a wrapper that keeps its arguments for as long
+   as the call lasts, and so every row of a lazy sequence that it writes."
+  (java.util.Collections/synchronizedMap (java.util.WeakHashMap.)))
+
 (defn in-workers
   "output, a function of a writer and rows, marked as one that the workers
    may call on a writer of their own: it only writes its rows to the writer."
   [output]
   (when output
-    (with-meta output {::in-workers true})))
+    (.put ^java.util.Map worker-outputs output true)
+    output))
 
 (defn in-workers?
   [output]
-  (boolean (::in-workers (meta output))))
+  (boolean (and output (.get ^java.util.Map worker-outputs output))))
 
 (defn formatters-by-position
   "Formatters keyed by position in indices instead of by column index.

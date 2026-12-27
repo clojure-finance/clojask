@@ -132,7 +132,7 @@
   (let [class-name (.getName (class func))
         own (subs class-name (inc (or (str/index-of class-name "$") (str/last-index-of class-name ".") -1)))]
     (cond
-      (and (gb/runner func) (not (gb/running func))) "fn"
+      (gb/made-running? func) "fn"
       (str/includes? own "$") (-> (last (str/split own #"\$"))
                                   (str/replace #"__\d+$" "")
                                   clojure.lang.Compiler/demunge)

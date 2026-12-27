@@ -1,6 +1,8 @@
 ### Aggregation Functions
 
-In Clojask, you can aggregate on the whole dataframe, or on the group-by dataframe. We call the first case "simple aggregation" and the second "group-by aggregation". Some given functions for simple aggregation are defined in namespace `clojask.api.aggregate`, and the given functions for group-by aggregation are defined in namespace `clojask.api.gb-aggregate`. 
+In Clojask, you can aggregate on the whole dataframe, or on the group-by dataframe. We call the first case "simple aggregation" and the second "group-by aggregation". Some given functions for simple aggregation are defined in namespace `clojask.api.aggregate`, and the given functions for group-by aggregation are defined in namespace `clojask.api.gb-aggregate`.
+
+You need not keep the two apart: the given functions of `clojask.api.aggregate` also work in a group-by, and those of `clojask.api.gb-aggregate` that keep a running value (`max`, `min`, `sum`, `count`, `mean`, `smallest3`, `largest3`, and what you make with `running-aggregate`) also aggregate a whole dataframe. So `(aggregate x gb-agg/mean "Salary")` without a `group-by` is the mean of the column. The functions that need all the values at once, such as `median`, `sd` and `mode`, are for a group-by only.
 
 Below is the full list of given functions for the two types.
 
@@ -36,7 +38,7 @@ Results are written with the formatter of their column (see `set-type` and `set-
 
 `smallestk` / `largestk`: The k smallest / largest values; they take k as a second argument, so wrap them, e.g. `#(gb-agg/largestk % 5)`
 
-A group-by that uses only `max`, `min`, `sum`, `count` and `mean` keeps one running value per group and aggregate, not the rows: its groups may be larger than memory, and it writes no temporary files. Any other function, also one of these five wrapped in a function of your own, gets all the values of its group at once, unless it was made with `running-aggregate` (below).
+A group-by that uses only `max`, `min`, `sum`, `count`, `mean`, `smallest3` and `largest3` (of either namespace) keeps one running value per group and aggregate, not the rows: its groups may be larger than memory, and it writes no temporary files. Any other function, also one of these wrapped in a function of your own (as `smallestk` and `largestk` have to be), gets all the values of its group at once, unless it was made with `running-aggregate` (below).
 
 Besides these given functions, you are also welcome to define your own.
 
@@ -58,7 +60,7 @@ You may find many built-in functions in Clojure also fulfilling this requirement
 
 #### How to define group-by aggregation functions that keep no rows?
 
-If your aggregate only needs a value that it updates with every row of the group, as a sum or a maximum does, make it with `running-aggregate`. A group-by whose aggregates are all of this kind (the five given ones included) keeps that value per group and not the rows, so it is faster, its groups may be larger than memory, and it writes no temporary files.
+If your aggregate only needs a value that it updates with every row of the group, as a sum or a maximum does, make it with `running-aggregate`. A group-by whose aggregates are all of this kind (the given ones listed above included) keeps that value per group and not the rows, so it is faster, its groups may be larger than memory, and it writes no temporary files.
 
 ```clojure
 (gb-agg/running-aggregate
@@ -83,11 +85,11 @@ For example:
 (aggregate x spread "Salary" "salary-spread")
 ```
 
-Give the new column a name, as above; otherwise it is called `fn(Salary)`. Together with an aggregate that needs all the values of its group, such as `median`, these functions work too, as functions of those values.
+Give the new column a name, as above; otherwise it is called `fn(Salary)`. Together with an aggregate that needs all the values of its group, such as `median`, these functions work too, as functions of those values. Without a `group-by` they aggregate the whole dataframe.
 
 #### How to define simple aggregation functions?
 
-This is the template:
+A function made with `running-aggregate` (above) is one. The older form is a function of the result so far and the next value; this is its template:
 
 ```clojure
 (defn aggre-template

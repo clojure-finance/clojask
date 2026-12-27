@@ -1,6 +1,6 @@
 (ns clojask.preview
   "The first rows of what compute would return, as maps, from a sample."
-  (:require [clojask.api.aggregate :as aggre]
+  (:require [clojask.api.gb-aggregate :as gb]
             [clojask.groupby :as groupby]
             [clojask.utils :refer [calculated-columns eval-res filter-check]]))
 
@@ -20,10 +20,10 @@
    its column index."
   [rows aggre-funcs format-cell]
   (to-rows (for [[func i] aggre-funcs]
-             (let [result (reduce func aggre/start (map #(nth % i) rows))]
-               (if (identical? result aggre/start)
-                 [nil]
-                 (map #(format-cell % i) (as-coll result)))))))
+             (let [{init :first :keys [step result]} (gb/reducer-runner func)]
+               (if-let [values (seq (map #(nth % i) rows))]
+                 (map #(format-cell % i) (as-coll (result (reduce step (init (first values)) (rest values)))))
+                 [nil])))))
 
 (defn- aggregate-groups
   "The result rows of aggregating each group of rows, in the order of the
@@ -39,7 +39,7 @@
                   [key-cells]
                   (map #(into key-cells %)
                        (to-rows (for [[func i] aggre-funcs]
-                                  (map #(format-cell % i) (as-coll (func (mapv #(nth % i) group))))))))))
+                                  (map #(format-cell % i) (as-coll ((gb/of-values func) (mapv #(nth % i) group))))))))))
             (groupby/group-keys groups))))
 
 (defn preview

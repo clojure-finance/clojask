@@ -4,6 +4,7 @@
   (:require [clojure.test :refer :all]
             [clojure.java.io :as io]
             [clojask.dataframe :as ck]
+            [clojask.api.aggregate :as agg]
             [clojask.api.gb-aggregate :as gb]
             [clojask.engine :as engine]
             [clojask.groupby :as groupby]
@@ -234,3 +235,99 @@
       (finally
         (System/clearProperty "clojask.temp-dir")
         (u/delete-temp-dir dir)))))
+
+(defn- joins
+  "The rows of every kind of join of two small dataframes that share keys
+   0 to 3, b with 50 rows a key."
+  [& options]
+  (let [a #(ck/dataframe (fn [] (cons ["k" "t"] (for [i (range 40)] [(str (mod i 5)) (format "%03d" (* 7 i))]))))
+        b #(ck/dataframe (fn [] (cons ["k" "t" "x"] (for [i (range 200)] [(str (mod i 4)) (format "%03d" i) (str "x\n" i)]))))]
+    (mapv (fn [join] (apply ck/compute (join (a) (b)) 2 nil options))
+          [#(ck/inner-join %1 %2 ["k"] ["k"])
+           #(ck/left-join %1 %2 ["k"] ["k"])
+           #(ck/right-join %1 %2 ["k"] ["k"])
+           #(ck/outer-join %1 %2 ["k"] ["k"])
+           #(ck/rolling-join-forward %1 %2 ["k"] ["k"] "t" "t")
+           #(ck/rolling-join-backward %1 %2 ["k"] ["k"] "t" "t")])))
+
+(deftest large-groups-of-a-join-are-read-lazily
+  (let [want (joins :in-memory true)]
+    (is (= [1601 1609 1601 1609 41 41] (map count want)))
+    (doseq [pending [0 1000000]]
+      (testing (str "with at most " pending " characters pending")
+        (with-redefs [groupby/max-pending pending
+                      groupby/max-whole 0]
+          (is (= want (joins)))))))
+  (testing "such a group is not parsed as a whole, nor remembered"
+    (with-redefs [groupby/max-pending 0
+                  groupby/max-whole 100]
+      (let [groups (groupby/make-groups false)]
+        (try
+          (dotimes [i 50]
+            (groupby/add-row groups ["large"] [i "some text"]))
+          (groupby/add-row groups ["small"] [1 "some text"])
+          (let [rows (groupby/remembering groups)]
+            (is (= (for [i (range 50)] [i "some text"]) (rows ["large"])))
+            (is (not (vector? (rows ["large"]))))
+            (is (= [[1 "some text"]] (rows ["small"])))
+            (is (vector? (rows ["small"])))
+            (is (nil? (rows ["none"]))))
+          (finally
+            (groupby/delete-groups groups)))))))
+
+(deftest whole-number-keys-of-any-class
+  (let [a (ck/dataframe (fn [] [["k" "v"] ["1" "a"] ["2" "b"] ["3" "c"]]))
+        b (ck/dataframe (fn [] [["k" "w"] ["2" "x"] ["3" "y"] ["4" "z"]]))
+        as-integer (fn [s] (Integer/parseInt s))
+        as-bigint (fn [s] (bigint s))]
+    (testing "an Integer or BigInt key matches the long of the same value"
+      (is (= [["2" "b" "2" "x"] ["3" "c" "3" "y"]]
+             (rest (ck/compute (ck/inner-join a b [[as-integer "k"]] [[parse-long "k"]]) 2 nil))
+             (rest (ck/compute (ck/inner-join a b [[parse-long "k"]] [[as-bigint "k"]]) 2 nil :in-memory true)))))
+    (is (= [1 2 3] (groupby/group-key [(int 1) 2N (short 3)] [[nil 0] [nil 1] [nil 2]])))
+    (is (= [2.0 "2" 100000000000000000000N] (groupby/group-key [2.0 "2" 100000000000000000000N] [[nil 0] [nil 1] [nil 2]])))))
+
+(deftest either-kind-of-aggregate-function
+  (testing "the functions of clojask.api.aggregate in a group-by"
+    (doseq [[wrapped functions other]
+            [[{"max" [#(gb/max %) "v"] "min" [#(gb/min %) "w"] "sum" [#(gb/sum %) "v"] "count" [#(gb/count %) "w"]}
+              {"max" [agg/max "v"] "min" [agg/min "w"] "sum" [agg/sum "v"] "count" [agg/count "w"]}
+              gb/median]
+             [{"smallest3" [#(gb/smallest3 %) "v"] "largest3" [#(gb/largest3 %) "w"]}
+              {"smallest3" [agg/smallest3 "v"] "largest3" [agg/largest3 "w"]}
+              #(gb/smallestk % 3)]]]
+      (let [want (aggregated wrapped)
+            width (inc (count functions))]
+        (is (<= 8 (count want)))
+        (is (= want (aggregated functions)))
+        (testing "keep no rows, and neither do gb/smallest3 and gb/largest3"
+          (doseq [df (cond-> [(grouped functions)]
+                       (functions "smallest3")
+                       (conj (grouped {"smallest3" [gb/smallest3 "v"] "largest3" [gb/largest3 "w"]})))]
+            (with-redefs [groupby/make-groups (fn [_] (throw (Exception. "groups made")))]
+              (is (= want (ck/compute df 2 nil))))))
+        (testing "next to a function that needs the rows"
+          (with-redefs [groupby/max-pending 0]
+            (is (= want (map #(subvec % 0 width) (aggregated (assoc functions "other" [other "v"])))))))))
+    (is (= ["k" "sum(v)"] (ck/get-col-names (doto (grouped {}) (ck/aggregate agg/sum "v"))))))
+  (testing "the running functions of clojask.api.gb-aggregate on a whole dataframe"
+    (let [values (for [i (range 3000)] (mod (* i 37) 101))
+          whole (fn [& functions]
+                  (let [df (ck/dataframe (fn [] (cons ["v"] (map (comp vector str) values))))]
+                    (ck/set-type df "v" "int")
+                    (doseq [f functions]
+                      (ck/aggregate df f "v"))
+                    df))
+          product (gb/running-aggregate {:first bigint :step * :result #(mod % 1000003)})
+          df (whole gb/max gb/min gb/sum gb/count gb/mean)]
+      (ck/aggregate df product "v" "product")
+      (ck/aggregate df agg/max "v" "also max")
+      (is (= [["max(v)" "min(v)" "sum(v)" "count(v)" "mean(v)" "product" "also max"]
+              (mapv str [(apply max values) (apply min values) (apply + values) 3000
+                         (double (/ (apply + values) 3000)) (mod (apply * (map bigint values)) 1000003)
+                         (apply max values)])]
+             (ck/compute df 2 nil)))
+      (is (= [[100] [100] [100]] (map vals (ck/preview (whole gb/largest3) 3000 10))))
+      (testing "without rows: an empty cell"
+        (is (= [["mean(v)"] [""]]
+               (ck/compute (doto (whole gb/mean) (ck/filter "v" neg?)) 2 nil)))))))

@@ -4,7 +4,6 @@
    clojask 2.1."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
-            [clojask.api.aggregate :refer [start]]
             [clojask.api.gb-aggregate :as gb]
             [clojask.groupby :as groupby]
             [clojask.utils :as u])
@@ -157,7 +156,9 @@
                                      (when-not (identical? row (get @unparsed i))
                                        (vswap! unparsed assoc i row)
                                        (vswap! problems note-problem :unparsed batch row i nil)))))
-            evaluate (fn [row i] (u/eval-res row types operations i))
+            evaluators (mapv #(u/evaluator types operations %)
+                             (range (inc (reduce max -1 (keys operations)))))
+            evaluate (fn [row i] ((nth evaluators i) row))
             value (if exception
                     evaluate
                     (fn [row i]
@@ -303,25 +304,35 @@
 
 (defn start-aggre-only
   "Fold the rows that pass the filters, in input order, through aggre-func,
-   pairs of a function and a position in index, then append the result rows
+   pairs of a function (see gb/reducer-runner) and a position in index, then
+   append the result rows
    to dist: the aggregates at the positions in select, formatted like their
    columns."
   [num-work batch-size df dist exception aggre-func index select out]
   (let [work (prepare "aggregate" #(row-worker df exception index false))
         formatters (u/formatters-by-position (.getFormatter (:col-info df)) index)
-        memo (volatile! (vec (repeat (count aggre-func) start)))]
+        runners (mapv (comp gb/reducer-runner first) aggre-func)
+        ;; the running value of each aggregate, none before the first row
+        none (Object.)
+        memo (volatile! (vec (repeat (count aggre-func) none)))]
     (run-stage "aggregate"
                (fn []
                  (run-rows num-work batch-size df work
                            (fn [rows]
                              (doseq [row rows]
-                               (vreset! memo (mapv (fn [[f i] prev] (f prev (nth row i))) aggre-func @memo)))))
-                 ;; a memo still holding the start sentinel saw no rows: write an empty cell
-                 (let [data (mapv (fn [[_ i] m]
-                                    (if (identical? m start)
+                               (vreset! memo (mapv (fn [[_ i] runner prev]
+                                                     (if (identical? prev none)
+                                                       ((:first runner) (nth row i))
+                                                       ((:step runner) prev (nth row i))))
+                                                   aggre-func runners @memo)))))
+                 ;; no rows: write an empty cell
+                 (let [data (mapv (fn [[_ i] runner m]
+                                    (if (identical? m none)
                                       [""]
-                                      (mapv (or (get formatters i) str) (if (coll? m) m [m]))))
+                                      (let [m ((:result runner) m)]
+                                        (mapv (or (get formatters i) str) (if (coll? m) m [m])))))
                                   aggre-func
+                                  runners
                                   @memo)]
                    (when-not (apply = (map count data))
                      (throw (ExecutionException. "aggregation result is not of the same length")))
@@ -414,7 +425,7 @@
       (let [columns (when (pos? n)
                       (columns-of (groupby/lazy-group-rows groups key) n))]
         (result-rows (key-cells key)
-                     (map (fn [[func i]] (func (nth columns i))) aggre-funcs)
+                     (map (fn [[func i]] ((gb/of-values func) (nth columns i))) aggre-funcs)
                      formats
                      index)))))
 

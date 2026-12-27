@@ -8,7 +8,7 @@
            [java.nio ByteBuffer]
            [java.nio.channels Channels FileChannel]
            [java.nio.charset StandardCharsets]
-           [java.util ArrayList Iterator LinkedHashMap Map$Entry]))
+           [java.util ArrayList HashMap Iterator LinkedHashMap Map$Entry]))
 
 (defprotocol Groups
   "One thread adds every row; after that any thread may read."
@@ -19,22 +19,24 @@
   (delete-groups [groups] "Delete the temporary files, if any."))
 
 (defn- group-of
-  "What groups, a volatile map, holds for key; the first time it is
-   (create) and key is added to ordered."
-  [groups ^ArrayList ordered key create]
-  (or (get @groups key)
+  "What groups holds for key; the first time it is (create) and key is added
+   to ordered. A join on a key that few rows share has about as many groups
+   as rows, which is why groups is a java.util.HashMap: a persistent map took
+   a third of the time of filling it."
+  [^HashMap groups ^ArrayList ordered key create]
+  (or (.get groups key)
       (let [group (create)]
-        (vswap! groups assoc key group)
+        (.put groups key group)
         (.add ordered key)
         group)))
 
-(deftype MemoryGroups [groups ordered]
+(deftype MemoryGroups [^HashMap groups ordered]
   Groups
   (add-row [_ key row]
     (.add ^ArrayList (group-of groups ordered key #(ArrayList.)) row))
   (group-keys [_] (seq ordered))
-  (group-rows [_ key] (get @groups key))
-  (lazy-group-rows [_ key] (seq (get @groups key)))
+  (group-rows [_ key] (.get groups key))
+  (lazy-group-rows [_ key] (seq (.get groups key)))
   (delete-groups [_]))
 
 ;; FileGroups collects rows as lines of EDN in memory and, whenever there are
@@ -94,7 +96,8 @@
   (.append line "]\n"))
 
 ;; pending is a StringBuilder with the rows that are not in the file yet, last-chunk
-;; a long array with the offset, -1 for none, and the length of the last chunk
+;; a long array with the offset, -1 for none, and the length of the last chunk,
+;; and then the bytes of all the group's rows in the file
 (deftype FileGroup [^StringBuilder pending ^longs last-chunk])
 
 (defn- write-pending
@@ -110,6 +113,7 @@
                 (.write out rows)
                 (aset last-chunk 0 (long offset))
                 (aset last-chunk 1 (long (alength rows)))
+                (aset last-chunk 2 (+ (aget last-chunk 2) (alength rows)))
                 (.setLength pending 0)
                 (.trimToSize pending)
                 (+ offset header-size (alength rows))))
@@ -237,6 +241,20 @@
       (binding [*data-readers* (assoc *data-readers* 'object read-object)]
         (read-string line))))
 
+(defn- read-rows
+  "rows with the rows in text, lines that all end in a newline. A group of
+   one row is the common case of a join, so no reader is made for it: the
+   buffer of a BufferedReader per lookup cost more than the lookup."
+  [rows ^String text]
+  (let [n (.length text)]
+    (loop [start 0
+           rows rows]
+      (if (< start n)
+        (let [end (.indexOf text (int \newline) (int start))
+              end (if (neg? end) n end)]
+          (recur (inc end) (conj rows (read-row (.substring text start end)))))
+        rows))))
+
 (defn- lazy-rows
   "The rows in lines, then those in the chunks at positions and in pending,
    the text of the last rows. A chunk is read when its first row is asked
@@ -252,12 +270,12 @@
          (lazy-rows channel (line-seq (BufferedReader. (StringReader. text))) (rest positions)
                     (when (seq positions) pending)))))))
 
-(deftype FileGroups [groups ordered dir ^FileChannel channel ^ArrayList unwritten
+(deftype FileGroups [^HashMap groups ordered dir ^FileChannel channel ^ArrayList unwritten
                      ^StringBuilder line ;; the row being added
                      ^:unsynchronized-mutable ^long pending-count]
   Groups
   (add-row [_ key row]
-    (let [^FileGroup group (group-of groups ordered key #(FileGroup. (StringBuilder. 0) (long-array [-1 0])))
+    (let [^FileGroup group (group-of groups ordered key #(FileGroup. (StringBuilder. 0) (long-array [-1 0 0])))
           ^StringBuilder pending (.pending group)]
       (.setLength line 0)
       (append-row line row)
@@ -270,13 +288,10 @@
         (set! pending-count 0))))
   (group-keys [_] (seq ordered))
   (group-rows [_ key]
-    (when-let [group (get @groups key)]
-      (into []
-            (comp (mapcat #(line-seq (BufferedReader. (StringReader. %))))
-                  (map read-row))
-            (group-text channel group))))
+    (when-let [group (.get groups key)]
+      (reduce read-rows [] (group-text channel group))))
   (lazy-group-rows [_ key]
-    (when-let [^FileGroup group (get @groups key)]
+    (when-let [^FileGroup group (.get groups key)]
       (lazy-rows channel nil (chunk-positions channel group) (str (.pending group)))))
   (delete-groups [_]
     (.close channel)
@@ -286,12 +301,12 @@
   []
   (let [dir (u/make-temp-dir)
         channel (.getChannel (RandomAccessFile. (str dir "groups") "rw"))]
-    (FileGroups. (volatile! {}) (ArrayList.) dir channel (ArrayList.) (StringBuilder.) 0)))
+    (FileGroups. (HashMap.) (ArrayList.) dir channel (ArrayList.) (StringBuilder.) 0)))
 
 (defn make-groups
   [in-memory]
   (if in-memory
-    (MemoryGroups. (volatile! {}) (ArrayList.))
+    (MemoryGroups. (HashMap.) (ArrayList.))
     (make-file-groups)))
 
 (def ^:private max-remembered
@@ -302,11 +317,26 @@
   [rows]
   (* (count rows) (max 1 (count (first rows)))))
 
+(def ^:private max-whole
+  "How many bytes of rows a group in a file may have for a join to read it
+   as a whole; parsed, they take several times that."
+  (quot (.maxMemory (Runtime/getRuntime)) 64))
+
+(defn- text-size
+  "About how many bytes the rows of the group of key take as text; 0 if
+   there is no such group."
+  [^FileGroups groups key]
+  (if-let [^FileGroup group (.get ^HashMap (.groups groups) key)]
+    (+ (aget ^longs (.last-chunk group) 2) (.length ^StringBuilder (.pending group)))
+    0))
+
 (defn remembering
   "A function from a key to the rows of its group in groups, like group-rows,
    for the use of one thread. Reading a group from a FileGroups means parsing
    its rows, so the function keeps the groups it was asked for last, as long
-   as they have no more than max-remembered cells together."
+   as they have no more than max-remembered cells together. A group of more
+   than max-whole bytes comes as lazy-group-rows instead, every time, so
+   that it need not fit in memory; do not hold on to its rows."
   [groups]
   (if (instance? MemoryGroups groups)
     #(group-rows groups %)
@@ -315,6 +345,8 @@
           limit (long max-remembered)]
       (fn [key]
         (or (.get remembered key)
+            (when (> (long (text-size groups key)) (long max-whole))
+              (lazy-group-rows groups key))
             (let [rows (group-rows groups key)
                   size (cell-count rows)]
               (when (and rows (<= size (quot limit 4)))
@@ -332,18 +364,25 @@
   [^FileGroups groups path]
   (doseq [key (group-keys groups)]
     (with-open [wtr (io/writer (path key) :append true)]
-      (doseq [^String text (group-text (.channel groups) (get @(.groups groups) key))]
+      (doseq [^String text (group-text (.channel groups) (.get ^HashMap (.groups groups) key))]
         (.write wtr text)))))
 
 (defn group-key
   "The key of row: for each [func index] of key-columns the cell at index,
    passed through func unless that is nil. NaN, which does not equal
-   itself, becomes ::nan."
+   itself, becomes ::nan, and a whole number of another class a long."
   [row key-columns]
   (mapv (fn [[func index]]
           (let [cell (nth row index)
                 value (if func (func cell) cell)]
-            (if (and (float? value) (Double/isNaN (double value))) ::nan value)))
+            (cond
+              (not (number? value)) value
+              (instance? Long value) value
+              (float? value) (if (Double/isNaN (double value)) ::nan value)
+              ;; the groups are in a java.util.HashMap, where an Integer is
+              ;; not the Long of the same value
+              (and (integer? value) (<= Long/MIN_VALUE value Long/MAX_VALUE)) (long value)
+              :else value)))
         key-columns))
 
 (defn key-values
