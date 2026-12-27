@@ -84,7 +84,9 @@
           ;; as preview, can close the reader it abandons
           func (fn []
                  (let [{:keys [data close]} (open)]
-                   {:data (if if-header (rest data) data) :close close}))
+                   {:data (if if-header (rest data) data)
+                    :close close
+                    :header (when if-header (first data))}))
           ;; clojask-io's own output functions may run in the workers
           output-func (if (and (fn? path) (:output probe))
                         (:output probe)
@@ -119,6 +121,20 @@
     (.errorPredetect this "invalid arguments passed to groupby function")
     result))
 
+(defn- aggregate-fn-name
+  "The name of func in the default name of its result column, from its
+   class: clojask.api.gb_aggregate$max -> max, user$my_sum -> my_sum. A
+   function made inside another one gets its own name, fn if it has none:
+   user$eval12$fn__13 -> fn, user$eval12$top_two__13 -> top-two."
+  [func]
+  (let [class-name (.getName (class func))
+        own (subs class-name (inc (or (str/index-of class-name "$") (str/last-index-of class-name ".") -1)))]
+    (if (str/includes? own "$")
+      (-> (last (str/split own #"\$"))
+          (str/replace #"__\d+$" "")
+          clojure.lang.Compiler/demunge)
+      own)))
+
 (defn aggregate
   [this func old-key & [new-key]]
   (let [old-key (if (coll? old-key)
@@ -128,10 +144,7 @@
                   new-key
                   (if (not= new-key nil)
                     [new-key]
-                    (let [func-str (str func)
-                          bgn-idx (+ (str/index-of func-str "$") 1)
-                          end-idx (str/index-of func-str "@" bgn-idx)
-                          col-func-str (subs func-str bgn-idx end-idx)]
+                    (let [col-func-str (aggregate-fn-name func)]
                       (mapv (fn [_] (str col-func-str "(" _ ")")) old-key))))]
     (cond (not= (count old-key) (count new-key))
           (throw (TypeException. "The number of new keys should equal the number of columns to aggregate.")))

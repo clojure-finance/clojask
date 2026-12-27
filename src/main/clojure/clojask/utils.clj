@@ -24,13 +24,6 @@
               val))) indices)
   )
 
-(defn get-key
-  [row types key-index key]
-  (let [index (get key-index key)]
-    (if (contains? types index)
-      ((get types index) (.get row index))
-      (.get row index))))
-
 (defn get-val
   [row types index]
   (map (fn [_] (if-let [parser (get types _)]
@@ -51,11 +44,25 @@
               rest (rest oprs)]
           (recur [(apply opr res)] rest))))))
 
+(defn calculated-columns
+  "The indices of the columns that operate added, as a set: those that are
+   not made from the input cell at their own index."
+  [operations]
+  (into #{} (keep (fn [[i description]] (when (not= [i] (first description)) i))) operations))
+
 (defn filter-check
   "Whether row passes every filter, a pair of a predicate and the indices of
-   its columns."
-  [filters types row]
-  (every? (fn [[predicate index]] (apply predicate (get-val row types index))) filters))
+   its columns. A predicate gets the parsed input cells, except for the
+   columns in calculated, where it gets (value-of index)."
+  [filters types row calculated value-of]
+  (every? (fn [[predicate index]]
+            (apply predicate (map (fn [i]
+                                    (if (calculated i)
+                                      (value-of i)
+                                      (let [cell (nth row i)]
+                                        (if-let [parser (get types i)] (parser cell) cell))))
+                                  index)))
+          filters))
 
 (defn blank-cell?
   "Whether an input cell holds nothing, as opposed to something unreadable."

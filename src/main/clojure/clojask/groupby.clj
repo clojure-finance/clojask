@@ -116,6 +116,27 @@
                  (long (.getInt header))
                  (conj positions [offset length])))))))
 
+(defn- read-object
+  "The value that printed as #object[class hash text], for the classes of
+   java.time, whose text can be parsed back."
+  [[class-name _ text :as printed]]
+  (let [class (when (and (symbol? class-name) (.startsWith (name class-name) "java.time.") (string? text))
+                (try (Class/forName (name class-name)) (catch ClassNotFoundException _ nil)))]
+    (cond
+      (nil? class) (throw (ex-info (str "A value of class " class-name " cannot be read back from a temporary file"
+                                        " (only what prints as readable EDN and the values of java.time can)."
+                                        " Compute with :in-memory true, or keep such values out of the grouped rows.")
+                                   {:printed printed}))
+      (.isEnum class) (Enum/valueOf class text)
+      :else (clojure.lang.Reflector/invokeStaticMethod class "parse" (object-array [text])))))
+
+(defn read-row
+  "The row that was printed as line. Unlike read-string, it also reads the
+   values of java.time (LocalDate, Instant, Duration, ...)."
+  [line]
+  (binding [*data-readers* (assoc *data-readers* 'object read-object)]
+    (read-string line)))
+
 (defn- lazy-rows
   "The rows in lines, then those in the chunks at positions and in pending,
    the text of the last rows. A chunk is read when its first row is asked
@@ -123,7 +144,7 @@
   [channel lines positions pending]
   (lazy-seq
    (if-let [lines (seq lines)]
-     (cons (read-string (first lines)) (lazy-rows channel (rest lines) positions pending))
+     (cons (read-row (first lines)) (lazy-rows channel (rest lines) positions pending))
      (let [text (if-let [[offset length] (first positions)]
                   (String. (.array (read-chunk channel (+ header-size (long offset)) length)) StandardCharsets/UTF_8)
                   pending)]
@@ -150,7 +171,7 @@
     (when-let [group (get @groups key)]
       (into []
             (comp (mapcat #(line-seq (BufferedReader. (StringReader. %))))
-                  (map read-string))
+                  (map read-row))
             (group-text channel group))))
   (lazy-group-rows [_ key]
     (when-let [^FileGroup group (get @groups key)]

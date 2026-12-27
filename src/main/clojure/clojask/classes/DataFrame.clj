@@ -3,6 +3,8 @@
   (:require [clojask.classes.ColInfo]
             [clojask.classes.RowInfo]
             [clojure.java.io :as io]
+            [clojask-io.core :as io-core]
+            [clojask-io.output :as io-output]
             [clojask.utils :as u]
             [clojask.engine :as engine]
             [clojask.groupby :as groupby]
@@ -70,7 +72,7 @@
 (defrecord DataFrame
            [^String path ;; nil unless there is one input file
             paths ;; of every input file known, for checkInputPathClash
-            func ;; opens the input: {:data rows :close f or nil}
+            func ;; opens the input: {:data rows :close f or nil :header the header row or nil}
             ^Integer batch-size
             ^ColInfo col-info
             ^RowInfo row-info
@@ -173,10 +175,7 @@
                  (vector cols))
           indices (map (fn [_] (get (.getKeyIndex (:col-info this)) _)) cols)]
       (cond (not= [] (u/are-in cols this))
-            (throw (TypeException. "Input includes non-existent column name(s)."))
-            ;; the first entry of a column's description is the input cells it is made from
-            (not-every? #(= [%] (first (get (.getDesc col-info) %))) indices)
-            (throw (OperationException. "A filter can only use columns of the input, not calculated ones; put the calculation into the predicate.")))
+            (throw (TypeException. "Input includes non-existent column name(s).")))
       (.filter row-info indices predicate)
       this))
 
@@ -323,26 +322,20 @@
                                                   (recur res true)
                                                   false)))))))
           (throw (TypeException. "The order list is not in the correct format.")))
-    (when (nil? path)
-      (throw (OperationException. "sort works on the input file, so the dataframe must be read from one.")))
+    (when (io-core/is-excel output-dir)
+      (throw (OperationException. "sort writes delimited text, not Excel files; sort into a .csv file instead.")))
     (u/prepare-temp-root)
-    (let [;; a and b are two rows
-          clojask-compare
-          (fn [a b]
-            (loop [list list key false sign +]
-              (if (= list '())
-                0
-                (let [_ (first list)
-                      res (rest list)]
-                  (if key
-                    (let [tmp (compare (u/get-key a (.getType col-info) (.getKeyIndex col-info) _) (u/get-key b (.getType col-info) (.getKeyIndex col-info) _))]
-                      (if (not= tmp 0)
-                        (sign tmp)
-                        (recur res false nil)))
-                    (if (= _ "+")
-                      (recur res true +)
-                      (recur res true -)))))))]
-      (u/replace-file output-dir #(sort/use-external-sort path % clojask-compare if-header))))
+    (let [output-format (io-core/infer-format output-dir)
+          ;; like compute: the input's own output function keeps its separator
+          out (if (and path (= output-format (io-core/infer-format path)))
+                output-func
+                (io-output/get-output-func output-format))
+          ;; for each key: whether it is descending, its column and its parser
+          order (mapv (fn [[sign col]]
+                        (let [index (get (.getKeyIndex col-info) col)]
+                          [(= sign "-") index (get (.getType col-info) index)]))
+                      (partition 2 list))]
+      (u/replace-file output-dir #(sort/sort-rows func out % order))))
 
   (errorPredetect
     [this msg]

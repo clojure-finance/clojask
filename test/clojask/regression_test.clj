@@ -360,8 +360,9 @@
     (is (thrown? OperationException (ck/sort (ck/dataframe path) ["+" "a"] path)) "the output is the input")
     (is (= ["a" "2" "1"] (lines path)))
     (is (thrown? TypeException (ck/sort (ck/dataframe path) ["a"] other)) "no sort direction")
-    (is (thrown? OperationException (ck/sort (ck/dataframe (fn [] [["a"] ["1"]])) ["+" "a"] other)) "no input file")
-    (is (= ["precious"] (lines other)))))
+    (is (= ["precious"] (lines other)))
+    (is (thrown? OperationException (ck/sort (ck/dataframe path) ["+" "a"] (out "sort-other.xlsx"))) "Excel output")
+    (is (not (.exists (io/file (out "sort-other.xlsx")))))))
 
 (deftest sort-without-header-sorts-the-first-row-too
   (let [path (out "sort-no-header.csv")
@@ -587,3 +588,105 @@
       (is (not (.isFile device)))))
   (is (thrown-with-msg? java.io.FileNotFoundException #"folder of the output file .* does not exist"
                         (ck/compute (ck/dataframe input) 2 (str dir "no-such-folder/x.csv")))))
+
+(deftest filter-on-a-calculated-column
+  (let [calls (atom 0)
+        df #(doto (ck/dataframe input)
+              (ck/set-type "Salary" "int")
+              (ck/operate (fn [salary] (swap! calls inc) (* 2 salary)) "Salary" "twice"))
+        want (rows (doto (df) (ck/filter "Salary" #(> (* 2 %) 1500))))]
+    (is (< 0 (count want) 7))
+    (is (= want (rows (doto (df) (ck/filter "twice" #(> % 1500))))))
+    (is (= want (rows (doto (df) (ck/filter ["twice" "Salary"] (fn [twice salary] (and (= twice (* 2 salary)) (> twice 1500))))))))
+    (testing "the column is calculated once per row"
+      (let [df (doto (df) (ck/filter "twice" #(> % 1500)))]
+        (reset! calls 0)
+        (rows df)
+        (is (= 7 @calls))))
+    (testing "a deleted column still filters"
+      (is (= (map butlast want)
+             (rows (doto (df) (ck/filter "twice" #(> % 1500)) (ck/delete-col "twice"))))))
+    (testing "preview and group-by"
+      (is (= (count want) (count (ck/preview (doto (df) (ck/filter "twice" #(> % 1500))) 100 100))))
+      (is (= (rows (doto (df)
+                     (ck/filter "Salary" #(< 750 % 2500))
+                     (ck/group-by "Department")
+                     (ck/aggregate gb/count "Salary" "n")))
+             (rows (doto (df)
+                     (ck/filter "twice" #(< 1500 % 5000))
+                     (ck/group-by "Department")
+                     (ck/aggregate gb/count "Salary" "n"))))))
+    (testing "a value that cannot be calculated reaches the predicate as nil"
+      (let [df (ck/dataframe (fn [] (cons ["n"] (map (comp vector str) (range 200)))))]
+        (ck/set-type df "n" "int")
+        (ck/operate df (fn [n] (if (= n 150) (throw (Exception. "boom")) n)) "n" "same")
+        (ck/filter df "same" #(or (nil? %) (>= % 198)))
+        (let [warnings (java.io.StringWriter.)]
+          (binding [*err* warnings]
+            (is (= [["150" ""] ["198" "198"] ["199" "199"]] (rows df))))
+          (is (re-find #"1 value could not be calculated" (str warnings))))
+        (is (thrown? Exception (rows df :exception true)))))))
+
+(deftest sort-reads-the-input-like-compute
+  (testing "a tab-separated file with commas and quotes in its cells"
+    (let [path (out "sort-in.tsv")
+          sorted (out "sort-out.tsv")]
+      (spit path "name\tn\nb x\t2\n\"a,\"\"z\"\"\"\t3\n\nc\t1\n")
+      (is (= "Sorted in total 3 rows." (ck/sort (ck/dataframe path) ["+" "n"] sorted)))
+      (is (= ["name\tn" "c\t1" "b x\t2" "\"a,\"\"z\"\"\"\t3"] (lines sorted)))
+      (testing "into a file of another format"
+        (ck/sort (ck/dataframe path) ["-" "name"] (out "sort-out.csv"))
+        (is (= ["name,n" "c,1" "b x,2" "\"a,\"\"z\"\"\",3"] (lines (out "sort-out.csv")))))))
+  (testing "a byte order mark is not part of the first cell"
+    (let [path (out "sort-bom.csv")
+          sorted (out "sort-bom-out.csv")]
+      (spit path "\uFEFFb,2\na,3\nc,1\n")
+      (ck/sort (ck/dataframe path :if-header false) ["+" "Col_1"] sorted)
+      (is (= ["a,3" "b,2" "c,1"] (lines sorted)))))
+  (testing "rows from a function, typed keys, equal rows in input order"
+    (let [df (ck/dataframe (fn [] [["k" "n" "i"] ["b" "10" "0"] ["a" "9" "1"] ["b" "9" "2"] ["a" "10" "3"] ["b" "10" "4"]]))
+          sorted (out "sort-fn.csv")]
+      (ck/set-type df "n" "int")
+      (ck/sort df ["+" "k" "-" "n"] sorted)
+      (is (= ["k,n,i" "a,10,3" "a,9,1" "b,10,0" "b,10,4" "b,9,2"] (lines sorted)))
+      (ck/sort df ["-" "n"] sorted)
+      (is (= ["k,n,i" "b,10,0" "a,10,3" "b,10,4" "a,9,1" "b,9,2"] (lines sorted))))))
+
+(deftest sort-larger-than-memory
+  (let [text-rows (for [i (range 500)]
+                    [(str (mod (* i 7919) 101)) (str "cell, \"" i "\"") (if (zero? (mod i 50)) "two\nlines" "x")])
+        ;; numbers and dates stay what they are in the temporary files
+        value-rows (for [i (range 500)]
+                     [(mod (* i 7919) 101) (java.util.Date. (* 1000000 (long i))) (java.time.LocalDate/ofEpochDay i)])
+        sorted (out "sort-chunks.csv")
+        result (fn [rows]
+                 (ck/sort (ck/dataframe (fn [] (cons ["k" "a" "b"] rows))) ["-" "k"] sorted)
+                 (slurp sorted))]
+    (doseq [[name rows] [["text" text-rows] ["values" value-rows]]]
+      (testing name
+        (let [want (result rows)]
+          (is (= 501 (count (:data (clojask-io.input/read-file sorted)))))
+          (doseq [[chunk merged] [[0 2] [0 256] [20000 3]]]
+            (testing (str "chunks of " chunk " bytes, " merged " files merged at a time")
+              (with-redefs [clojask.sort/max-chunk chunk
+                            clojask.sort/max-merged merged]
+                (is (= want (result rows)))))))))
+    (is (= [] (remove #{"tmp.csv"} (.list (io/file ".clojask")))) "no temporary directories are left")))
+
+(defn- top_level-sum [values] (reduce + values))
+
+(deftest default-names-of-aggregates
+  (let [names (fn [func]
+                (ck/get-col-names (doto (ck/dataframe input)
+                                    (ck/set-type "Salary" "int")
+                                    (ck/group-by "Department")
+                                    (ck/aggregate func "Salary"))))]
+    (is (= ["Department" "max(Salary)"] (names gb/max)))
+    (is (= ["Department" "top_level_sum(Salary)"] (names top_level-sum)))
+    (is (= ["Department" "fn(Salary)"] (names (fn [values] (first values)))))
+    (is (= ["Department" "fn(Salary)"] (names (comp first sort))))
+    (is (= ["Department" "top-two(Salary)"] (names (fn top-two [values] (str (take 2 (sort values)))))))
+    (testing "without group-by"
+      (is (= ["fn(Salary)"] (ck/get-col-names (doto (ck/dataframe input)
+                                                (ck/set-type "Salary" "int")
+                                                (ck/aggregate (fn [a b] b) "Salary"))))))))

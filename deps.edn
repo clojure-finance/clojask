@@ -1,7 +1,6 @@
 {:paths ["src/main/clojure" "target/classes"]
 
  :deps {org.clojure/clojure {:mvn/version "1.12.6"}
-        com.google.code.externalsortinginjava/externalsortinginjava {:mvn/version "0.6.6"}
         com.github.clojure-finance/clojask-io {:mvn/version "1.0.11"}}
 
  ;; As a git or :local/root dependency, the Java exception classes have to be

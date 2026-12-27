@@ -84,7 +84,7 @@ compile first: run `clojure -X:deps prep` once in your project.
 - **Combine:** `inner-join`, `left-join`, `right-join`, `outer-join`, `rolling-join-forward`, `rolling-join-backward`
 - **Output:** `compute` (with options such as `:select`, `:exclude`, `:melt`, `:header`), `print-df`, `preview`
 
-`sort` (deprecated) stands outside this pipeline: it sorts the dataframe's source file on disk and writes the result directly to an output file.
+`sort` (deprecated) stands outside this pipeline: it sorts the dataframe's input rows, on disk if they do not fit in memory, and writes the result directly to an output file.
 
 ## Requirements
 

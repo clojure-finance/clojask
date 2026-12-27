@@ -177,7 +177,7 @@ Filter the dataframe by rows.
 | `columns`   | String / collection of strings | The columns that the predicate function would apply to      |                                                              |
 | `predicate` | Function                       | The predicate function to determine if a row should be kept | This function should have the same number of arguments with the above columns and in the same order. Only rows that return `true` will be kept. |
 
-A filter sees the original values, parsed by the column's type: an `operate` on the same column does not change what it filters on, whichever comes first. It cannot use a column made by `operate`; put the calculation into the predicate instead.
+A filter sees the original values, parsed by the column's type: an `operate` on the same column does not change what it filters on, whichever comes first. Of a new column made by `operate` it sees the calculated value, which is calculated once per row even if the column is also written; a value that could not be calculated is `nil` (see the `exception` option of `compute`). The filter keeps working if the column is later deleted.
 
 **Example**
 
@@ -186,6 +186,9 @@ A filter sees the original values, parsed by the column's type: an `operate` on 
 ;; this statement deletes all the rows that have a salary larger than 800
 (filter x ["Salary" "Department"] (fn [salary dept] (and (<= salary 800) (= dept "computer science"))))
 ;; keeps only people from computer science department with salary not larger than 800
+(operate x (fn [salary bonus] (+ salary bonus)) ["Salary" "Bonus"] "Pay")
+(filter x "Pay" (fn [pay] (> pay 1000)))
+;; filters on a calculated column
 ```
 
 ---
@@ -217,7 +220,7 @@ A more flexible way to set type by specifying the customized parser.
 | ----------- | ----------------- | ------------------------------------------------------------ | ------------------------------------------------------------ |
 | `dataframe` | clojask.classes.DataFrame.DataFrame | The operated object                                          |                                                              |
 | `column`    | String            | Target columns                                               | Should be existing columns within the dataframe              |
-| `parser `   | function          | The parser function that will parse a string to other types (or even string) | The function should take only one argument, which is a string (from an Excel sheet it can also be a number, a date or `nil`). Values that go through a `group-by` or join on disk (the default) must print as readable EDN: numbers, strings, `java.util.Date` do, `java.time` values do not, so use `:in-memory true` for those. |
+| `parser `   | function          | The parser function that will parse a string to other types (or even string) | The function should take only one argument, which is a string (from an Excel sheet it can also be a number, a date or `nil`). Values that go through a `group-by` or join on disk (the default) are written to a temporary file and read back: numbers, strings, `java.util.Date` and the values of `java.time` (`LocalDate`, `Instant`, ...) can be, as can anything else that prints as readable EDN. For other objects use `:in-memory true`. |
 
 **Example**
 
@@ -356,7 +359,7 @@ Aggregate the dataframe(s) by applying some functions. The aggregation function 
 | `dataframe`            | clojask.classes.DataFrame.DataFrame              | The operated object                   |                                                              |
 | `aggregation function` | function                       | Function to be applied to each column | After `group-by`, a function of one argument, the whole column as a collection (see `clojask.api.gb-aggregate`). Without `group-by`, a reducer `[old-result new-value]` (see `clojask.api.aggregate`). |
 | `column name(s)`       | String or collection of String | Aggregate columns                     | Should be existing columns within the dataframe              |
-| [`new column`]         | String or collection of string | Resultant column                      | Should be new columns not in the dataframe, each with a name of its own; otherwise throws a `TypeException`                   |
+| [`new column`]         | String or collection of string | Resultant column                      | Should be new columns not in the dataframe, each with a name of its own; otherwise throws a `TypeException`. By default `function(column)`, such as `max(Salary)`; an anonymous function is called `fn`, so give two of them on the same column names of their own. |
 
 **Example**
 
@@ -382,8 +385,8 @@ Custom functions can be made for aggregation. Please refer to [Aggregation Funct
 | Argument           | Type                    | Function                 | Remarks                                                      |
 | ------------------ | ----------------------- | ------------------------ | ------------------------------------------------------------ |
 | `dataframe`        | clojask.classes.DataFrame.DataFrame       | The operated object      |                                                              |
-| `trending list`    | Collection (seq vector) | Indicates the sort order | Example: ["+" "Salary" "-" "Employee"] means that sort the Salary in ascending order, if equal sort then by Employee in descending order. Sorts the input file itself, so earlier lazy operations are ignored and the dataframe must have been read from a comma-separated file. |
-| `output-directory` | String                  | The output path          | As with `compute`, an existing file is only replaced once the sort has succeeded. |
+| `trending list`    | Collection (seq vector) | Indicates the sort order | Example: ["+" "Salary" "-" "Employee"] means that sort the Salary in ascending order, if equal sort then by Employee in descending order. Sorts the rows of the input as they are read, so earlier lazy operations are ignored, except that a column with a type (`set-type`, `set-parser`) is compared by its parsed values. Rows with equal keys keep their order. The input can be any file or function that `dataframe` accepts, and larger than memory: sorted chunks go to temporary files under `.clojask/`, so the disk needs room for the data once more. |
+| `output-directory` | String                  | The output path          | A delimited text file (not Excel), written like the output of `compute`. As with `compute`, an existing file is only replaced once the sort has succeeded. |
 
 **Example**
 

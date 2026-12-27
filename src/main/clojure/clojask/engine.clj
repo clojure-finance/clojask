@@ -127,7 +127,8 @@
   "The work on one batch of rows: the columns at index of every row that
    passes the filters, evaluated and, if format? is true, formatted. Rows
    that fail a filter are dropped. A nil in index stands for a column that is
-   not needed; its cells are nil.
+   not needed; its cells are nil. A filter sees the parsed input cells, and
+   of a column that operate added its value.
 
    Where evaluating a cell throws, the cell is nil, and the ::problems in the
    metadata of the result tell (see note-problem); if exception is true, the
@@ -139,6 +140,8 @@
         types (.getType col-info)
         formats (.getFormatter col-info)
         filters (.getFilters (:row-info df))
+        ;; the calculated columns that filters use: evaluated once per row
+        calculated (into #{} (comp (mapcat second) (filter (u/calculated-columns operations))) filters)
         index (vec index)
         finish (if format?
                  (fn [i value] ((or (get formats i) str) value))
@@ -163,10 +166,23 @@
                         (catch Exception e
                           (vswap! problems note-problem :failed batch row i e)
                           nil))))
+            seen (volatile! {}) ;; calculated column -> its value for the current row
+            value (if (= #{} calculated)
+                    value
+                    (fn [row i]
+                      (if (calculated i)
+                        (let [found (get @seen i seen)]
+                          (if (identical? found seen)
+                            (let [result (value row i)]
+                              (vswap! seen assoc i result)
+                              result)
+                            found))
+                        (value row i))))
             rows (into []
                        (keep (fn [row]
                                (vreset! current row)
-                               (when (u/filter-check filters types row)
+                               (vreset! seen {})
+                               (when (u/filter-check filters types row calculated #(value row %))
                                  (mapv (fn [i] (when i (finish i (value row i)))) index))))
                        batch)]
         (with-meta rows {::problems @problems})))))

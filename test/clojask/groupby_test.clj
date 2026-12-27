@@ -141,3 +141,24 @@
                     (is (= (= 1000000 cells) (identical? before (rows k)))))))
               (finally
                 (groupby/delete-groups groups)))))))))
+
+(deftest java-time-values-in-group-files
+  (testing "printed rows are read back"
+    (let [row [(java.time.LocalDate/parse "2020-01-02")
+               (java.time.LocalDateTime/parse "2020-01-02T03:04:05")
+               (java.time.Instant/parse "2020-01-02T03:04:05Z")
+               (java.time.ZonedDateTime/parse "2020-01-02T03:04:05+08:00[Asia/Hong_Kong]")
+               (java.time.Duration/ofMinutes 90)
+               (java.time.YearMonth/of 2020 2)
+               java.time.Month/MARCH
+               "text" 1 2.5 nil (java.util.Date. 0)]]
+      (is (= row (groupby/read-row (pr-str row))))
+      (is (thrown-with-msg? Exception #"java.lang.Object cannot be read back.*:in-memory true"
+                            (groupby/read-row (pr-str [(Object.)]))))))
+  (testing "a group-by that keeps its rows in a file"
+    (with-redefs [groupby/max-pending 0]
+      (let [df (doto (ck/dataframe (fn [] [["k" "d"] ["a" "2020-01-02"] ["b" "2020-03-01"] ["a" "2019-12-31"]]))
+                 (ck/set-parser "d" #(java.time.LocalDate/parse %))
+                 (ck/group-by "k")
+                 (ck/aggregate (fn [days] (str (first (sort days)))) "d" "first"))]
+        (is (= [["a" "2019-12-31"] ["b" "2020-03-01"]] (rest (ck/compute df 2 nil))))))))

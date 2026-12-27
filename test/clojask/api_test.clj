@@ -76,7 +76,7 @@
     (is (thrown-with-msg? TypeException #"both already exists" (ck/operate df str ["Employee"] "both")))
     (is (thrown-with-msg? OperationException #"not columns of the input" (ck/operate df str ["both" "Salary"] "more")))
     (is (thrown-with-msg? OperationException #"both is calculated" (ck/set-type df "both" "int")))
-    (is (thrown-with-msg? OperationException #"not calculated ones" (ck/filter df ["Salary" "both"] =)))
+    (is (= names (ck/get-col-names (ck/filter df ["Salary" "both"] not=))) "a filter may use it")
     (is (= names (ck/get-col-names df)))))
 
 (deftest rename-col-refuses-existing-name
