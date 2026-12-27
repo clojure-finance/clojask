@@ -162,3 +162,75 @@
                  (ck/group-by "k")
                  (ck/aggregate (fn [days] (str (first (sort days)))) "d" "first"))]
         (is (= [["a" "2019-12-31"] ["b" "2020-03-01"]] (rest (ck/compute df 2 nil))))))))
+
+(deftest rows-are-written-as-they-print
+  (testing "append-row writes what (str row) does, and read-row reads it back"
+    (let [rows [["a" "q\"uo\\te\n\t\r\f\b" nil 1 -5 0 -0.0 1.0 -2.5E-10 1.0E20 4.9E-324
+                 123456789012345678 -999999999999999999 true false "ünï✓" "" "a b" "[1 2]" "nil" "1.5"]
+                [1234567890123456789 Long/MIN_VALUE Long/MAX_VALUE 12N 1.5M 1/3]
+                [:k 'sym \c [1 "x ]" {:a 1}] (java.util.Date. 0) #{1}]
+                [] [nil] [""] [" "]]]
+      (binding [*print-readably* true]
+        (doseq [row rows]
+          (let [line (StringBuilder.)]
+            (groupby/append-row line row)
+            (is (= (str row "\n") (str line)))
+            (let [back (groupby/read-row (str row))]
+              (is (= row back))
+              (is (= (map class row) (map class back)))))))))
+  (testing "values that do not equal themselves"
+    (binding [*print-readably* true]
+      (let [row [Double/NaN Double/POSITIVE_INFINITY Double/NEGATIVE_INFINITY]
+            line (StringBuilder.)]
+        (groupby/append-row line row)
+        (is (= (str row "\n") (str line)))
+        (is (= (pr-str row) (pr-str (groupby/read-row (str row))))))))
+  (testing "a line that only looks like plain numbers is left to the reader"
+    (doseq [line ["[012]" "[1e5]" "[+1]" "[0x1F]" "[1 [2]]" "[1.5M]" "[a]" "[-]" "[1E5]"]]
+      (is (= (read-string line) (groupby/read-row line))))
+    (doseq [line ["[1.5.2]" "[1E]" "[1 2"]]
+      (is (thrown? Exception (groupby/read-row line))))))
+
+(deftest running-aggregates-of-your-own
+  (let [product (gb/running-aggregate {:step *})
+        rows (gb/running-aggregate {:first (constantly 1) :step (fn [n _] (inc n))})
+        spread (gb/running-aggregate {:first (fn [x] [x x])
+                                      :step (fn [[low high] x] [(min low x) (max high x)])
+                                      :result (fn [[low high]] (- high low))})
+        own {"product" [product "w"] "rows" [rows "v"] "spread" [spread "v"]}
+        want (aggregated {"product" [#(reduce * %) "w"] "rows" [#(count %) "v"]
+                          "spread" [#(- (reduce max %) (reduce min %)) "v"]})]
+    (testing "have the result that their steps have on a group's values, and keep no rows"
+      (let [alone (grouped own)
+            with-sum (grouped (assoc own "sum" [gb/sum "v"]))]
+        (with-redefs [groupby/make-groups (fn [_] (throw (Exception. "groups made")))]
+          (is (= want (ck/compute alone 2 nil)))
+          (is (= want (ck/compute with-sum 2 nil :select ["k" "product" "rows" "spread"]))))))
+    (testing "work as functions of a group's values next to one that needs them all"
+      (is (= want (aggregated (assoc own "median" [gb/median "v"]) :select ["k" "product" "rows" "spread"])))
+      (is (= 24 (product [1 2 3 4])))
+      (is (= 6 (spread [3 9 4]))))
+    (testing "are named fn(column) unless they get a name"
+      (let [df (doto (ck/dataframe (fn [] [["k" "v"] ["a" "1"]]))
+                 (ck/set-type "v" "int")
+                 (ck/group-by "k")
+                 (ck/aggregate product "v"))]
+        (is (= ["k" "fn(v)"] (ck/get-col-names df)))))
+    (testing "need a step"
+      (is (thrown? IllegalArgumentException (gb/running-aggregate {:first identity}))))))
+
+(deftest temporary-files-in-another-directory
+  (let [dir (str (Files/createTempDirectory "clojask-test" (make-array FileAttribute 0)))
+        root (io/file dir ".clojask")
+        seen (atom nil)
+        make u/make-temp-dir]
+    (try
+      (System/setProperty "clojask.temp-dir" dir)
+      (with-redefs [groupby/max-pending 0
+                    u/make-temp-dir (fn [] (let [made (make)] (reset! seen made) made))]
+        (is (= 8 (count (aggregated {"median" [gb/median "v"]})))))
+      (is (= (.getCanonicalPath root) (.getCanonicalPath (.getParentFile (io/file @seen)))))
+      (is (= ["tmp.csv"] (vec (.list root))) "the group file is gone")
+      (finally
+        (System/clearProperty "clojask.temp-dir")
+        (u/delete-temp-dir dir)))))

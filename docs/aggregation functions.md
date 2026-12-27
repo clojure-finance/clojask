@@ -36,7 +36,7 @@ Results are written with the formatter of their column (see `set-type` and `set-
 
 `smallestk` / `largestk`: The k smallest / largest values; they take k as a second argument, so wrap them, e.g. `#(gb-agg/largestk % 5)`
 
-A group-by that uses only `max`, `min`, `sum`, `count` and `mean` keeps one running value per group and aggregate, not the rows: its groups may be larger than memory, and it writes no temporary files. Any other function, also one of these five wrapped in a function of your own, gets all the values of its group at once.
+A group-by that uses only `max`, `min`, `sum`, `count` and `mean` keeps one running value per group and aggregate, not the rows: its groups may be larger than memory, and it writes no temporary files. Any other function, also one of these five wrapped in a function of your own, gets all the values of its group at once, unless it was made with `running-aggregate` (below).
 
 Besides these given functions, you are also welcome to define your own.
 
@@ -55,6 +55,35 @@ This is the template:
 Basically, the function should take one argument only, which is the full aggregation column. ***Here we simply assume this column should be smaller than memory!***
 
 You may find many built-in functions in Clojure also fulfilling this requirement, for example `count`, and the many functions constructed from [`reduce`](https://clojuredocs.org/clojure.core/reduce).
+
+#### How to define group-by aggregation functions that keep no rows?
+
+If your aggregate only needs a value that it updates with every row of the group, as a sum or a maximum does, make it with `running-aggregate`. A group-by whose aggregates are all of this kind (the five given ones included) keeps that value per group and not the rows, so it is faster, its groups may be larger than memory, and it writes no temporary files.
+
+```clojure
+(gb-agg/running-aggregate
+ {:first  (fn [x] ...)        ;; optional: the value after the group's first row, by default x itself
+  :step   (fn [value x] ...)  ;; the value after another row
+  :result (fn [value] ...)})  ;; optional: the aggregate, by default the value itself
+```
+
+For example:
+
+```clojure
+;; the product of a group
+(def product (gb-agg/running-aggregate {:step *}))
+
+;; the difference between its largest and smallest value
+(def spread
+  (gb-agg/running-aggregate
+   {:first  (fn [x] [x x])
+    :step   (fn [[low high] x] [(min low x) (max high x)])
+    :result (fn [[low high]] (- high low))}))
+
+(aggregate x spread "Salary" "salary-spread")
+```
+
+Give the new column a name, as above; otherwise it is called `fn(Salary)`. Together with an aggregate that needs all the values of its group, such as `median`, these functions work too, as functions of those values.
 
 #### How to define simple aggregation functions?
 

@@ -93,6 +93,31 @@
          :step (fn [[sum n] x] [(+ sum x) (inc n)])
          :result (fn [[sum n]] (double (/ sum n)))}})
 
+(defn running-aggregate
+  "An aggregate function of your own that, like those in running, needs only
+   a value per group as the rows go by, so a group-by with nothing but such
+   functions keeps no rows. The value starts as (first x) of the group's
+   first value x, becomes (step value x) with every further one, and the
+   aggregate is (result value) at the end; first and result default to
+   identity.
+
+   (running-aggregate {:step *}) is the product of a group,
+   (running-aggregate {:first (constantly 1) :step (fn [n _] (inc n))}) its
+   number of rows. In aggregate, give its column a name: the default is
+   fn(column)."
+  [{:keys [step] init :first finish :result :or {init identity finish identity} :as runner}]
+  (when-not (and (ifn? step) (ifn? init) (ifn? finish))
+    (throw (IllegalArgumentException. "running-aggregate needs a map with a function :step, and optionally :first and :result.")))
+  (with-meta (fn [values]
+               (finish (reduce step (init (first values)) (rest values))))
+    {::runner {:first init :step step :result finish}}))
+
+(defn runner
+  "What a one-pass group-by needs to know of f, {:first :step :result}, if f
+   is in running or was made by running-aggregate; else nil."
+  [f]
+  (or (running f) (::runner (meta f))))
+
 ;; multi-row aggregation functions
 
 (defn smallest3

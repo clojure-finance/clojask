@@ -421,14 +421,14 @@
 (defn start-running-aggre
   "Group-by and aggregate in one pass over the rows that pass the filters,
    for aggregates that only need a running value per group: aggre-func has
-   pairs of a function in gb/running and the index of its column. No rows are
+   pairs of a function with a gb/runner and the index of its column. No rows are
    kept, only the keys and those values. Appends the result rows to dist, in
    the order of the groups, as start-groupby and start-aggre would."
   [num-work batch-size df dist exception groupby-keys aggre-func index out]
   (let [needed (concat (map second groupby-keys) (map second aggre-func))
         work (prepare "groupby" #(row-worker df exception (only df needed) false))
         key-cells (key-formatter df)
-        runners (mapv (comp gb/running first) aggre-func)
+        runners (mapv (comp gb/runner first) aggre-func)
         columns (mapv second aggre-func)
         formats (mapv (.getFormatter (:col-info df)) columns)
         n (count runners)

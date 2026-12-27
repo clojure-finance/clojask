@@ -87,18 +87,29 @@
     (string? cell) (parse-double cell)
     (number? cell) (double cell)))
 
+(defn- date-format
+  "A function that returns the calling thread's SimpleDateFormat of pattern:
+   one cannot be shared between threads, and making one per cell is slow."
+  [^String pattern]
+  (let [formats (ThreadLocal/withInitial
+                 (reify java.util.function.Supplier
+                   (get [_] (java.text.SimpleDateFormat. pattern))))]
+    (fn [] (.get formats))))
+
+(def ^:private iso-date-format (date-format "yyyy-MM-dd"))
+
 (defn- parse-date-with
-  "cell as a date; throws if it does not match pattern."
-  [^String pattern cell]
+  "cell as a date; throws if it does not match format, a date-format."
+  [format cell]
   (if (instance? java.util.Date cell)
     cell
-    (.parse (java.text.SimpleDateFormat. pattern) cell)))
+    (.parse ^java.text.SimpleDateFormat (format) cell)))
 
 (defn parse-iso-date
   "cell as a date, nil if it does not match yyyy-MM-dd."
   [cell]
   (try
-    (parse-date-with "yyyy-MM-dd" cell)
+    (parse-date-with iso-date-format cell)
     (catch Exception _ nil)))
 
 (def lenient-parsers
@@ -113,15 +124,16 @@
    Without a pattern the format is yyyy-MM-dd and a cell that does not parse
    becomes nil too; with one, it throws."
   [pattern]
-  [(if pattern
-     (fn [cell]
-       (when-not (blank-cell? cell)
-         (parse-date-with pattern cell)))
-     parse-iso-date)
-   (fn [date]
-     (if (= (type date) java.util.Date)
-       (.format (java.text.SimpleDateFormat. (or pattern "yyyy-MM-dd")) date)
-       (str date)))])
+  (let [format (if pattern (date-format pattern) iso-date-format)]
+    [(if pattern
+       (fn [cell]
+         (when-not (blank-cell? cell)
+           (parse-date-with format cell)))
+       parse-iso-date)
+     (fn [date]
+       (if (= (type date) java.util.Date)
+         (.format ^java.text.SimpleDateFormat (format) date)
+         (str date)))]))
 
 (def type-operation-map
   "For each type name, a function from the pattern after the colon (or nil)
@@ -150,12 +162,19 @@
   [cols dataframe]
   (filter (fn [col] (is-in col dataframe)) cols))
 
+(defn temp-root
+  "The directory that holds the temporary files: .clojask/ in the directory
+   that the system property clojask.temp-dir names, else in the working
+   directory."
+  ^java.io.File []
+  (io/file (or (System/getProperty "clojask.temp-dir") ".") ".clojask"))
+
 (defn make-temp-dir
   "Create a directory under .clojask/ for the temporary files of one
    compute and return its path, ending in a slash. Its name starts with the
    id of this process, for delete-stale-temp-dirs."
   []
-  (let [root (io/file "./.clojask")]
+  (let [root (temp-root)]
     (.mkdirs root)
     (str (Files/createTempDirectory (.toPath root)
                                     (str (.pid (ProcessHandle/current)) "-")
@@ -179,7 +198,7 @@
    when a JVM is killed during a compute. Those of a running process may be
    in use, so they stay."
   []
-  (doseq [dir (.listFiles (io/file "./.clojask"))]
+  (doseq [dir (.listFiles (temp-root))]
     (when-let [[_ pid] (re-matches #"(\d{1,18})-\d+" (.getName dir))]
       (when-not (running? (parse-long pid))
         (delete-temp-dir dir)))))
@@ -187,7 +206,7 @@
 (defn prepare-temp-root
   "Make sure that .clojask/ exists, without what crashed runs left there."
   []
-  (.mkdirs (io/file "./.clojask"))
+  (.mkdirs (temp-root))
   (delete-stale-temp-dirs))
 
 (defn replace-file

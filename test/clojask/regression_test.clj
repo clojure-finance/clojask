@@ -690,3 +690,17 @@
       (is (= ["fn(Salary)"] (ck/get-col-names (doto (ck/dataframe input)
                                                 (ck/set-type "Salary" "int")
                                                 (ck/aggregate (fn [a b] b) "Salary"))))))))
+
+(deftest dates-parsed-and-formatted-by-many-workers
+  (testing "each worker has its own date formats, so none garbles the dates of another"
+    (let [day (fn [i] (format "%04d-%02d-%02d" (+ 1990 (mod i 40)) (inc (mod i 12)) (inc (mod (* i 7) 28))))
+          rows (for [i (range 20000)]
+                 (let [[y m d] (str/split (day i) #"-")]
+                   [(day i) (str d "/" m "/" y) (str y m d)]))
+          df (doto (ck/dataframe (fn [] (cons ["iso" "dmy" "ymd"] rows)))
+               (ck/set-type "iso" "date")
+               (ck/set-type "dmy" "date:dd/MM/yyyy")
+               (ck/set-type "ymd" "datetime:yyyyMMdd")
+               (ck/operate (fn [^java.util.Date d] (.format (java.text.SimpleDateFormat. "yyyy-MM-dd") d)) "dmy" "dmy-iso"))
+          result (rest (ck/compute df 8 nil))]
+      (is (= (map #(conj % (first %)) rows) result)))))

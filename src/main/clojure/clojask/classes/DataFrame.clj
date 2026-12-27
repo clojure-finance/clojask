@@ -295,7 +295,7 @@
           distinct-only #(when (= aggre-keys [])
                            (println (str "Since the dataframe is only grouped by but not aggregated, the result will be the same as to choose the distinct values of "
                                          "the groupby keys.")))]
-      (if (every? gb/running (map first running-func))
+      (if (every? gb/runner (map first running-func))
         ;; nothing but running values to keep per group
         (do (distinct-only)
             (engine/start-running-aggre num-worker batch-size this output-dir exception groupby-keys running-func index out))

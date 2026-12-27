@@ -51,6 +51,48 @@
   "The bytes before the rows of a chunk: a long and an int."
   12)
 
+;; A row goes to the file as the line that (str row) makes. Most cells are
+;; strings and numbers, which are written here directly; printing them through
+;; print-method took a third of the time of a join with as many groups as rows.
+
+(defn- append-string
+  "Append s to line as pr prints it."
+  [^StringBuilder line ^String s]
+  (.append line \")
+  (dotimes [i (.length s)]
+    (let [c (.charAt s i)]
+      (case c
+        \" (.append line "\\\"")
+        \\ (.append line "\\\\")
+        \newline (.append line "\\n")
+        \tab (.append line "\\t")
+        \return (.append line "\\r")
+        \formfeed (.append line "\\f")
+        \backspace (.append line "\\b")
+        (.append line c))))
+  (.append line \"))
+
+(defn append-row
+  "Append to line what (str row) gives for row, a vector, and a newline."
+  [^StringBuilder line row]
+  (.append line \[)
+  (reduce (fn [first? cell]
+            (when-not first?
+              (.append line \space))
+            (cond
+              (string? cell) (append-string line cell)
+              (nil? cell) (.append line "nil")
+              (instance? Long cell) (.append line (.longValue ^Long cell))
+              (instance? Double cell) (let [d (.doubleValue ^Double cell)]
+                                        (if (or (Double/isNaN d) (Double/isInfinite d))
+                                          (.append line (pr-str cell))
+                                          (.append line d)))
+              :else (.append line (pr-str cell)))
+            false)
+          true
+          row)
+  (.append line "]\n"))
+
 ;; pending is a StringBuilder with the rows that are not in the file yet, last-chunk
 ;; a long array with the offset, -1 for none, and the length of the last chunk
 (deftype FileGroup [^StringBuilder pending ^longs last-chunk])
@@ -130,12 +172,70 @@
       (.isEnum class) (Enum/valueOf class text)
       :else (clojure.lang.Reflector/invokeStaticMethod class "parse" (object-array [text])))))
 
+(defn- plain-number
+  "The long or double that the reader would make of the characters of line
+   from start to end, or nil if they are anything else, or not plainly one."
+  [^String line ^long start ^long end]
+  (let [from (if (= \- (.charAt line start)) (inc start) start)
+        digits (- end from)]
+    (when (pos? digits)
+      (loop [i from
+             decimal? false]
+        (if (= i end)
+          (cond
+            decimal? (try (Double/parseDouble (.substring line start end)) (catch NumberFormatException _ nil))
+            (and (<= digits 18) (or (= 1 digits) (not= \0 (.charAt line from)))) (Long/parseLong (.substring line start end)))
+          (let [c (.charAt line i)]
+            (cond
+              (Character/isDigit c) (recur (inc i) decimal?)
+              ;; what Double/toString writes: 1.5, 1.0E10, 2.5E-7
+              (and (> i from) (or (= \. c) (= \E c) (and (= \- c) (= \E (.charAt line (dec i)))))) (recur (inc i) true))))))))
+
+(defn- read-plain-row
+  "The row that append-row wrote as line, if it has only strings, nils,
+   booleans, longs and doubles; nil if the reader has to read it."
+  [^String line]
+  (let [n (.length line)
+        text (StringBuilder.)]
+    (when (and (<= 2 n) (= \[ (.charAt line 0)) (= \] (.charAt line (dec n))))
+      (loop [i 1
+             row (transient [])]
+        (cond
+          (>= i (dec n)) (persistent! row)
+          (= \space (.charAt line i)) (recur (inc i) row)
+          (= \" (.charAt line i))
+          (do (.setLength text 0)
+              (let [end (loop [j (inc i)]
+                          (when (< j (dec n))
+                            (let [c (.charAt line j)]
+                              (cond
+                                (= \" c) j
+                                (= \\ c) (when-let [c (case (.charAt line (inc j))
+                                                         \" \" \\ \\ \n \newline \t \tab
+                                                         \r \return \f \formfeed \b \backspace nil)]
+                                            (.append text (char c))
+                                            (recur (+ j 2)))
+                                :else (do (.append text c)
+                                          (recur (inc j)))))))]
+                (when end
+                  (recur (inc (long end)) (conj! row (.toString text))))))
+          :else
+          (let [end (long (or (clojure.string/index-of line " " i) (dec n)))
+                value (case (.substring line i end)
+                        "nil" ::nil
+                        "true" true
+                        "false" false
+                        (plain-number line i end))]
+            (when (some? value)
+              (recur end (conj! row (when-not (identical? ::nil value) value))))))))))
+
 (defn read-row
   "The row that was printed as line. Unlike read-string, it also reads the
    values of java.time (LocalDate, Instant, Duration, ...)."
   [line]
-  (binding [*data-readers* (assoc *data-readers* 'object read-object)]
-    (read-string line)))
+  (or (read-plain-row line)
+      (binding [*data-readers* (assoc *data-readers* 'object read-object)]
+        (read-string line))))
 
 (defn- lazy-rows
   "The rows in lines, then those in the chunks at positions and in pending,
@@ -153,12 +253,14 @@
                     (when (seq positions) pending)))))))
 
 (deftype FileGroups [groups ordered dir ^FileChannel channel ^ArrayList unwritten
+                     ^StringBuilder line ;; the row being added
                      ^:unsynchronized-mutable ^long pending-count]
   Groups
   (add-row [_ key row]
     (let [^FileGroup group (group-of groups ordered key #(FileGroup. (StringBuilder. 0) (long-array [-1 0])))
-          ^StringBuilder pending (.pending group)
-          line (str row "\n")]
+          ^StringBuilder pending (.pending group)]
+      (.setLength line 0)
+      (append-row line row)
       (when (zero? (.length pending))
         (.add unwritten group))
       (.append pending line)
@@ -184,7 +286,7 @@
   []
   (let [dir (u/make-temp-dir)
         channel (.getChannel (RandomAccessFile. (str dir "groups") "rw"))]
-    (FileGroups. (volatile! {}) (ArrayList.) dir channel (ArrayList.) 0)))
+    (FileGroups. (volatile! {}) (ArrayList.) dir channel (ArrayList.) (StringBuilder.) 0)))
 
 (defn make-groups
   [in-memory]

@@ -52,3 +52,11 @@
       (ck/compute (ck/dataframe wide-csv) 1 out :select ["family_id" "age_mother"] :header ["id" "age"])
       (is (= "id,age" (first (lines out))))
       (is (= 6 (count (lines out)))))))
+
+(deftest reshape-with-a-number-of-workers
+  (let [melted "test/clojask/test_outputs/melt-workers.csv"
+        cast "test/clojask/test_outputs/dcast-workers.csv"]
+    (rs/melt (ck/dataframe wide-csv) melted ["family_id" "age_mother"] ["dob_child1" "dob_child2" "dob_child3"] :num-worker 4)
+    (is (= (lines "test/clojask/test_outputs/melt.csv") (lines melted)) "same rows in the same order as with one worker")
+    (rs/dcast (ck/dataframe long-csv) cast ["family_id" "age_mother"] "measure" "value" ["dob_child1" "dob_child2" "dob_child3"] :num-worker 1)
+    (is (same-table? (lines wide-csv) (lines cast)))))

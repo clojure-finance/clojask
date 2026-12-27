@@ -7,6 +7,7 @@
             [clojask.classes.RowInfo]
             [clojask.classes.DataFrame]
             [clojask.classes.JoinedDataFrame]
+            [clojask.api.gb-aggregate :as gb]
             [clojask.utils :as u]
             [clojure.pprint :as pprint]
             [clojure.string :as str]
@@ -125,15 +126,17 @@
   "The name of func in the default name of its result column, from its
    class: clojask.api.gb_aggregate$max -> max, user$my_sum -> my_sum. A
    function made inside another one gets its own name, fn if it has none:
-   user$eval12$fn__13 -> fn, user$eval12$top_two__13 -> top-two."
+   user$eval12$fn__13 -> fn, user$eval12$top_two__13 -> top-two. One made
+   by gb/running-aggregate has no class of its own: fn."
   [func]
   (let [class-name (.getName (class func))
         own (subs class-name (inc (or (str/index-of class-name "$") (str/last-index-of class-name ".") -1)))]
-    (if (str/includes? own "$")
-      (-> (last (str/split own #"\$"))
-          (str/replace #"__\d+$" "")
-          clojure.lang.Compiler/demunge)
-      own)))
+    (cond
+      (and (gb/runner func) (not (gb/running func))) "fn"
+      (str/includes? own "$") (-> (last (str/split own #"\$"))
+                                  (str/replace #"__\d+$" "")
+                                  clojure.lang.Compiler/demunge)
+      :else own)))
 
 (defn aggregate
   [this func old-key & [new-key]]
@@ -316,7 +319,7 @@
                 :else
                 (.compute this num-worker path exception select melt output-func)))
             (collect []
-              (write-to ".clojask/tmp.csv") ;; stays empty, output-func fills ret
+              (write-to (str (io/file (u/temp-root) "tmp.csv"))) ;; stays empty, output-func fills ret
               (persistent! (deref ret)))]
       (cond
         excel-path
