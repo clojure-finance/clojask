@@ -148,3 +148,34 @@
     (testing (str label ", in-memory " in-memory)
       (fails-staged (make-join (doto (salaries) (ck/operate (boom -) "Salary")) (infos) ["Employee"] ["Employee"])
                     :exception true :in-memory in-memory))))
+
+(deftest lines-are-made-in-the-workers
+  (let [path (str dir "threads.csv")
+        cases {"compute" #(ck/dataframe input)
+               "group-aggregate" #(doto (salaries)
+                                    (ck/group-by ["Department"])
+                                    (ck/aggregate gb/max ["Salary"] ["max"]))
+               "outer join" #(ck/outer-join (ck/dataframe input) (ck/dataframe info) ["Employee"] ["Employee"])}]
+    (io/make-parents path)
+    (doseq [[label make-df] cases]
+      (testing label
+        (ck/compute (make-df) 2 path)
+        (let [want (lines path)
+              write-csv clojask-io.output/write-csv
+              threads (atom #{})
+              writers (atom #{})
+              note (fn [wtr] (swap! threads conj (.getName (Thread/currentThread))) (swap! writers conj (class wtr)))]
+          (testing "by clojask-io's output function"
+            (with-redefs [clojask-io.output/write-csv (fn [wtr rows sep] (note wtr) (write-csv wtr rows sep))]
+              (ck/compute (make-df) 2 path :header false))
+            (is (= (rest want) (lines path)))
+            (is (seq @threads))
+            (is (every? #(re-matches #"clojask-worker-\d+" %) @threads)))
+          (testing "but an :output function stays on the calling thread, with the file's writer"
+            (reset! threads #{})
+            (reset! writers #{})
+            (ck/compute (make-df) 2 path :header false
+                        :output (fn [wtr rows] (note wtr) (write-csv wtr rows ",")))
+            (is (= (rest want) (lines path)))
+            (is (= #{(.getName (Thread/currentThread))} @threads))
+            (is (= #{java.io.BufferedWriter} @writers))))))))

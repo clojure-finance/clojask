@@ -8,6 +8,7 @@
             [clojask.groupby :as groupby]
             [clojask.utils :as u])
   (:import [com.clojask.exception ExecutionException]
+           [java.io StringWriter Writer]
            [java.util.concurrent ArrayBlockingQueue Callable ExecutorService
             Executors Future ThreadFactory TimeUnit]))
 
@@ -248,17 +249,38 @@
     (catch Throwable e
       (throw (stage-error (str "run stage (" stage ")") e)))))
 
+(defn- written
+  "[work sink] for a job that writes the rows of every result of work to wtr
+   with out, a function of a writer and rows. If out may run in the workers
+   (u/in-workers), they make the text and the calling thread, which every
+   result passes through, only writes it; the metadata of the result stays."
+  [out ^Writer wtr work]
+  (if (u/in-workers? out)
+    [(fn [input]
+       (let [rows (work input)
+             text (StringWriter.)]
+         (out text rows)
+         (with-meta [(.toString text)] (meta rows))))
+     (fn [[^String text]]
+       (.write wtr text))]
+    [work
+     (fn [rows]
+       (out wtr rows))]))
+
 (defn start-compute
   "Compute df into dist, appending after the header that dataframe/compute
    may have written. Output is always in input order."
   [num-work batch-size df dist exception index melt out]
-  (let [work (prepare "compute" #(row-worker df exception index true))]
+  (let [rows (prepare "compute" #(row-worker df exception index true))
+        work (if (identical? melt vector)
+               rows
+               (fn [batch]
+                 (let [rows (rows batch)]
+                   (with-meta (into [] (mapcat melt) rows) (meta rows)))))]
     (run-stage "compute"
                #(with-open [wtr (io/writer dist :append true)]
-                  (run-rows num-work batch-size df work
-                            (fn [rows]
-                              (doseq [row rows]
-                                (out wtr (melt row)))))))
+                  (let [[work sink] (written out wtr work)]
+                    (run-rows num-work batch-size df work sink))))
     "success"))
 
 (defn start-aggre-only
@@ -359,9 +381,8 @@
   (let [work (prepare "groupby aggregate" #(group-worker df aggre-func index formatter groups))]
     (run-stage "groupby aggregate"
                #(with-open [wtr (io/writer dist :append true)]
-                  (run num-work (fn [] {:data (groupby/group-keys groups)}) work
-                       (fn [rows]
-                         (out wtr rows)))))
+                  (let [[work sink] (written out wtr work)]
+                    (run num-work (fn [] {:data (groupby/group-keys groups)}) work sink))))
     "success"))
 
 (defn start-join
@@ -392,16 +413,13 @@
         in-a? (set (groupby/group-keys a-groups))]
     (run-stage "outer join"
                #(with-open [wtr (io/writer dist :append true)]
-                  (let [sink (fn [rows] (out wtr rows))]
-                    (run num-work
-                         (fn [] {:data (groupby/group-keys a-groups)})
-                         (fn [key]
-                           (joined (groupby/group-rows a-groups key)
-                                   (or (groupby/group-rows b-groups key) b-nil)))
-                         sink)
-                    (run num-work
-                         (fn [] {:data (remove in-a? (groupby/group-keys b-groups))})
-                         (fn [key]
-                           (joined a-nil (groupby/group-rows b-groups key)))
-                         sink))))
+                  (let [[matched sink] (written out wtr
+                                                (fn [key]
+                                                  (joined (groupby/group-rows a-groups key)
+                                                          (or (groupby/group-rows b-groups key) b-nil))))
+                        [b-only _] (written out wtr
+                                            (fn [key]
+                                              (joined a-nil (groupby/group-rows b-groups key))))]
+                    (run num-work (fn [] {:data (groupby/group-keys a-groups)}) matched sink)
+                    (run num-work (fn [] {:data (remove in-a? (groupby/group-keys b-groups))}) b-only sink))))
     "success"))

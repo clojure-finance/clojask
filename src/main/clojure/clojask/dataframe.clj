@@ -85,7 +85,10 @@
           func (fn []
                  (let [{:keys [data close]} (open)]
                    {:data (if if-header (rest data) data) :close close}))
-          output-func (or (:output probe) (output/get-output-func "csv"))
+          ;; clojask-io's own output functions may run in the workers
+          output-func (if (and (fn? path) (:output probe))
+                        (:output probe)
+                        (u/in-workers (or (:output probe) (output/get-output-func "csv"))))
           path (if (fn? path) (:path probe) path)]
       (.init col-info col-names)
       (when-let [close (:close probe)] (close))
@@ -279,7 +282,7 @@
                       ;; the input's own output function keeps its separator
                       (if (and (= (type this) clojask.classes.DataFrame.DataFrame) (.getPath this) (= output-format (clojask-io.core/infer-format (.getPath this))))
                         (or output (.getOutput this))
-                        (or output (output/get-output-func output-format)))
+                        (or output (u/in-workers (output/get-output-func output-format))))
                       (fn [_ seq] (doseq [row seq] (reset! ret (conj! (deref ret) row)))))
         _ (assert (not= select []) "Must select at least 1 column")
         _ (assert (or (= melt vector) (and (= (type this) clojask.classes.DataFrame.DataFrame) (= (.getGroupbyKeys (:row-info this)) []) (= (.getAggreFunc (:row-info this)) []))) "melt is not applicable to this dataframe")

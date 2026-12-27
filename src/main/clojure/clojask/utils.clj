@@ -205,6 +205,17 @@
         (finally
           (io/delete-file temp true))))))
 
+(defn in-workers
+  "output, a function of a writer and rows, marked as one that the workers
+   may call on a writer of their own: it only writes its rows to the writer."
+  [output]
+  (when output
+    (with-meta output {::in-workers true})))
+
+(defn in-workers?
+  [output]
+  (boolean (::in-workers (meta output))))
+
 (defn formatters-by-position
   "Formatters keyed by position in indices instead of by column index.
    Columns not in indices are dropped, so a formatter cannot land on
