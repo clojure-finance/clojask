@@ -154,7 +154,7 @@
         cases {"compute" #(ck/dataframe input)
                "group-aggregate" #(doto (salaries)
                                     (ck/group-by ["Department"])
-                                    (ck/aggregate gb/max ["Salary"] ["max"]))
+                                    (ck/aggregate gb/median ["Salary"] ["median"]))
                "outer join" #(ck/outer-join (ck/dataframe input) (ck/dataframe info) ["Employee"] ["Employee"])}]
     (io/make-parents path)
     (doseq [[label make-df] cases]

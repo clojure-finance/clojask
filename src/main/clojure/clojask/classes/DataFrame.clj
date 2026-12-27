@@ -7,6 +7,7 @@
             [clojask.engine :as engine]
             [clojask.groupby :as groupby]
             [clojask.sort :as sort]
+            [clojask.api.gb-aggregate :as gb]
             [clojure.string :as str]
             [clojask.preview :as preview])
   (:import [clojask.classes.ColInfo ColInfo]
@@ -287,20 +288,25 @@
           ;; the selected aggregates, which follow the keys in a result row
           data-index (into [] (comp (remove #(< % key-count)) (distinct)) select)
           index (mapv #(if (< % key-count) % (+ key-count (.indexOf data-index %))) select)
-          aggre-func (mapv #(nth aggre-keys (- % key-count)) data-index)
+          running-func (mapv #(nth aggre-keys (- % key-count)) data-index)
           ;; the columns to keep in the groups
-          groupby-index (vec (into (sorted-set) (map second) aggre-func))
-          aggre-func (mapv (fn [[func i]] [func (.indexOf groupby-index i)]) aggre-func)
+          groupby-index (vec (into (sorted-set) (map second) running-func))
+          aggre-func (mapv (fn [[func i]] [func (.indexOf groupby-index i)]) running-func)
           formatter (u/formatters-by-position (.getFormatter col-info) groupby-index)
-          groups (groupby/make-groups inmemory)]
-      (try
-        (engine/start-groupby num-worker batch-size this groups groupby-keys groupby-index exception)
-        (if (= aggre-keys [])
-          (println (str "Since the dataframe is only grouped by but not aggregated, the result will be the same as to choose the distinct values of "
-                        "the groupby keys.")))
-        (engine/start-aggre num-worker this groups output-dir aggre-func index formatter out)
-        (finally
-          (groupby/delete-groups groups)))))
+          distinct-only #(when (= aggre-keys [])
+                           (println (str "Since the dataframe is only grouped by but not aggregated, the result will be the same as to choose the distinct values of "
+                                         "the groupby keys.")))]
+      (if (every? gb/running (map first running-func))
+        ;; nothing but running values to keep per group
+        (do (distinct-only)
+            (engine/start-running-aggre num-worker batch-size this output-dir exception groupby-keys running-func index out))
+        (let [groups (groupby/make-groups inmemory)]
+          (try
+            (engine/start-groupby num-worker batch-size this groups groupby-keys groupby-index exception)
+            (distinct-only)
+            (engine/start-aggre num-worker this groups output-dir aggre-func index formatter out)
+            (finally
+              (groupby/delete-groups groups)))))))
 
   (sort
     [this list output-dir]

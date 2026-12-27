@@ -5,10 +5,12 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [clojask.api.aggregate :refer [start]]
+            [clojask.api.gb-aggregate :as gb]
             [clojask.groupby :as groupby]
             [clojask.utils :as u])
   (:import [com.clojask.exception ExecutionException]
            [java.io StringWriter Writer]
+           [java.util ArrayList HashMap]
            [java.util.concurrent ArrayBlockingQueue Callable ExecutorService
             Executors Future ThreadFactory TimeUnit]))
 
@@ -350,29 +352,104 @@
                  #(fill dist)))
     "success"))
 
-(defn- group-worker
-  "The work on one group of a group-aggregate, given its key: the group's
-   result rows, the formatted key followed by the aggregates and reordered
-   by index."
-  [df aggre-funcs index formatters groups]
+(defn- key-formatter
+  "A function from a group's key to its cells in a result row."
+  [df]
   (let [groupby-index (mapv second (.getGroupbyKeys (:row-info df)))
         key-format (u/formatters-by-position (.getFormatter (:col-info df)) groupby-index)
         key-index (range (count groupby-index))]
     (fn [key]
-      (let [pre (u/gets-format (groupby/key-values key) key-index key-format)
-            cols (zipmap (range) (apply map vector (groupby/group-rows groups key)))
-            res (reduce (fn [res [func i]]
-                          (let [new (func (get cols i))
-                                new (if (coll? new) new [new])
-                                new (mapv (or (get formatters i) str) new)]
-                            (if (or (= res []) (= (count new) (count (peek res))))
-                              (conj res new)
-                              (throw (Exception. "aggregation result is not of the same length")))))
-                        []
-                        aggre-funcs)]
-        (if (= res [])
-          [(u/gets pre index)]
-          (mapv (fn [row] (u/gets (into pre row) index)) (apply map vector res)))))))
+      (u/gets-format (groupby/key-values key) key-index key-format))))
+
+(defn- result-rows
+  "The result rows of one group: pre, the cells of its key, followed by the
+   aggregates and reordered by index. An aggregate in values is one value or
+   a collection of them, a row each; it is formatted by the function at its
+   position in formats, str if that is nil."
+  [pre values formats index]
+  (let [columns (mapv (fn [value format]
+                        (mapv (or format str) (if (coll? value) value [value])))
+                      values
+                      formats)]
+    (cond
+      (= columns []) [(u/gets pre index)]
+      (apply not= (map count columns)) (throw (Exception. "aggregation result is not of the same length"))
+      :else (mapv (fn [row] (u/gets (into pre row) index)) (apply map vector columns)))))
+
+(defn- columns-of
+  "The cells of rows, which have n each, by column: n vectors. One pass, so
+   lazy rows are never in memory together."
+  [rows n]
+  (mapv persistent!
+        (reduce (fn [columns row] (mapv conj! columns row))
+                (vec (repeatedly n #(transient [])))
+                rows)))
+
+(defn- group-worker
+  "The work on one group of a group-aggregate, given its key: the group's
+   result rows (see result-rows). An aggregate function gets the values of
+   its column in a vector."
+  [df aggre-funcs index formatters groups]
+  (let [key-cells (key-formatter df)
+        ;; the groups hold the columns that the aggregates need, and no others
+        n (if (seq aggre-funcs) (inc (apply max (map second aggre-funcs))) 0)
+        formats (mapv (fn [[_ i]] (get formatters i)) aggre-funcs)]
+    (fn [key]
+      (let [columns (when (pos? n)
+                      (columns-of (groupby/lazy-group-rows groups key) n))]
+        (result-rows (key-cells key)
+                     (map (fn [[func i]] (func (nth columns i))) aggre-funcs)
+                     formats
+                     index)))))
+
+(defn start-running-aggre
+  "Group-by and aggregate in one pass over the rows that pass the filters,
+   for aggregates that only need a running value per group: aggre-func has
+   pairs of a function in gb/running and the index of its column. No rows are
+   kept, only the keys and those values. Appends the result rows to dist, in
+   the order of the groups, as start-groupby and start-aggre would."
+  [num-work batch-size df dist exception groupby-keys aggre-func index out]
+  (let [needed (concat (map second groupby-keys) (map second aggre-func))
+        work (prepare "groupby" #(row-worker df exception (only df needed) false))
+        key-cells (key-formatter df)
+        runners (mapv (comp gb/running first) aggre-func)
+        columns (mapv second aggre-func)
+        formats (mapv (.getFormatter (:col-info df)) columns)
+        n (count runners)
+        states (HashMap.)
+        ordered (ArrayList.)
+        add (fn [row]
+              (let [key (groupby/group-key row groupby-keys)]
+                (if-let [^objects state (.get states key)]
+                  (dotimes [j n]
+                    (aset state j ((:step (nth runners j)) (aget state j) (nth row (nth columns j)))))
+                  (let [state (object-array n)]
+                    (dotimes [j n]
+                      (aset state j ((:first (nth runners j)) (nth row (nth columns j)))))
+                    (.put states key state)
+                    (.add ordered key)))))
+        result (fn [key]
+                 (result-rows (key-cells key)
+                              (map (fn [runner value] ((:result runner) value)) runners (.get states key))
+                              formats
+                              index))
+        ;; what an aggregate threw, to tell it from a failure in the rows
+        aggregating (volatile! nil)]
+    (try
+      (run-rows num-work batch-size df work
+                (fn [rows]
+                  (try
+                    (run! add rows)
+                    (catch Throwable e
+                      (vreset! aggregating e)
+                      (throw e)))))
+      (catch Throwable e
+        (throw (stage-error (if (identical? e @aggregating) "run stage (groupby aggregate)" "run stage (groupby)") e))))
+    (run-stage "groupby aggregate"
+               #(with-open [wtr (io/writer dist :append true)]
+                  (doseq [keys (partition-all batch-size ordered)]
+                    (out wtr (into [] (mapcat result) keys)))))
+    "success"))
 
 (defn start-aggre
   "Aggregate every group of groups on the pool and append the result rows

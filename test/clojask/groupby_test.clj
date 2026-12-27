@@ -4,6 +4,7 @@
   (:require [clojure.test :refer :all]
             [clojure.java.io :as io]
             [clojask.dataframe :as ck]
+            [clojask.api.gb-aggregate :as gb]
             [clojask.engine :as engine]
             [clojask.groupby :as groupby]
             [clojask.utils :as u])
@@ -56,3 +57,64 @@
                    (into {} (map (juxt #(.getName %) slurp)) (.listFiles (io/file dir)))))
             (finally
               (u/delete-temp-dir dir))))))))
+
+(deftest lazy-rows
+  (let [want (contents (filled (groupby/make-groups true)))
+        lazy-contents (fn [groups]
+                        (mapv (fn [key] [key (vec (groupby/lazy-group-rows groups key))]) (groupby/group-keys groups)))]
+    (is (= want (lazy-contents (filled (groupby/make-groups true)))))
+    (doseq [limit [0 1000 1000000]]
+      (testing (str "at most " limit " characters pending")
+        (with-redefs [groupby/max-pending limit]
+          (let [groups (filled (groupby/make-groups false))]
+            (try
+              (is (= want (lazy-contents groups)))
+              (is (nil? (groupby/lazy-group-rows groups ["no such key"])))
+              (finally
+                (groupby/delete-groups groups)))))))))
+
+(defn- grouped
+  "A dataframe grouped by k, with the aggregates in functions, by name."
+  [functions]
+  (let [df (ck/dataframe (fn [] (cons ["k" "v" "w"]
+                                      (for [i (range 3000)]
+                                        [(str (mod i 7)) (str (mod (* i 37) 101)) (str (/ (mod (* i 53) 97) 8.0))]))))]
+    (ck/set-type df "v" "int")
+    (ck/set-type df "w" "double")
+    (ck/group-by df "k")
+    (doseq [[name [f col]] functions]
+      (ck/aggregate df f col name))
+    df))
+
+(defn- aggregated
+  [functions & opts]
+  (apply ck/compute (grouped functions) 2 nil opts))
+
+(deftest running-aggregates
+  (let [given {"max" gb/max "min" gb/min "sum" gb/sum "count" gb/count "mean" gb/mean}
+        functions (fn [wrap] (into {} (for [[name f] given col ["v" "w"]] [(str name "-" col) [(wrap f) col]])))
+        ;; a function that is not in gb/running gets the values of each group
+        want (aggregated (functions (fn [f] #(f %))))]
+    (is (= 8 (count want)))
+    (testing "the given functions that keep a running value have the result that they have on a group's values"
+      (is (= want (aggregated (functions identity)))))
+    (testing "and keep no rows"
+      (let [running (grouped (functions identity))
+            other (grouped (assoc (functions identity) "median" [gb/median "v"]))]
+        (with-redefs [groupby/make-groups (fn [_] (throw (Exception. "groups made")))]
+          (is (= want (ck/compute running 2 nil)))
+          (is (thrown? Exception (ck/compute other 2 nil))))))
+    (testing "also when only the keys are selected"
+      (is (= (aggregated {"n" [#(count %) "v"]} :select "k")
+             (aggregated {"n" [gb/count "v"]} :select "k"))))))
+
+(deftest aggregates-of-groups-on-disk
+  (doseq [functions [{"max" [gb/max "v"] "median" [gb/median "w"] "mode" [#(first (gb/mode %)) "v"]
+                      "sd" [gb/sd "w"] "skew" [gb/skew "v"] "nth" [#(nth % 5) "w"] "peek" [peek "v"]}
+                     {"smallest3" [gb/smallest3 "v"] "largest3" [gb/largest3 "w"]
+                      "smallestk" [#(gb/smallestk % 3) "w"] "largestk" [#(gb/largestk % 3) "v"]}]]
+    (let [want (aggregated functions :in-memory true)]
+      (is (<= 8 (count want)))
+      (doseq [limit [0 1000000]]
+        (with-redefs [groupby/max-pending limit]
+          (is (= want (aggregated functions))))))))

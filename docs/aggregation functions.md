@@ -36,6 +36,8 @@ Results are written with the formatter of their column (see `set-type` and `set-
 
 `smallestk` / `largestk`: The k smallest / largest values; they take k as a second argument, so wrap them, e.g. `#(gb-agg/largestk % 5)`
 
+A group-by that uses only `max`, `min`, `sum`, `count` and `mean` keeps one running value per group and aggregate, not the rows: its groups may be larger than memory, and it writes no temporary files. Any other function, also one of these five wrapped in a function of your own, gets all the values of its group at once.
+
 Besides these given functions, you are also welcome to define your own.
 
 #### How to define group-by aggregation functions?

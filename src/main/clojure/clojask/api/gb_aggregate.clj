@@ -19,15 +19,18 @@
 
 (defn count
   [list]
-  (clojure.core/count list))
+  (reduce (fn [n _] (inc n)) 0 list))
 
 (defn mean
   [list]
-  (let [sum (apply + list)
-        count (count list)]
-    (if (pos? count)
-      (double (/ sum count))
-      0)))
+  (if-let [values (seq list)]
+    (loop [sum (+ (first values))
+           n 1
+           values (next values)]
+      (if values
+        (recur (+ sum (first values)) (inc n) (next values))
+        (double (/ sum n))))
+    0))
 
 (defn mode
   [list]
@@ -76,6 +79,19 @@
     (if (or (zero? sd) (apply = list))
       Double/NaN
       (* 3 (/ (- mean median) sd)))))
+
+;; A group-by with only these functions keeps no rows, just what each function
+;; has to know about a group so far: (:first f) of the group's first value,
+;; then (:step f) of that and every further value, and at the end (:result f).
+;; The result is that of the function itself.
+(def running
+  {max {:first identity :step agg/max :result identity}
+   min {:first identity :step agg/min :result identity}
+   sum {:first identity :step + :result identity}
+   count {:first (constantly 1) :step (fn [n _] (inc n)) :result identity}
+   mean {:first (fn [x] [(+ x) 1])
+         :step (fn [[sum n] x] [(+ sum x) (inc n)])
+         :result (fn [[sum n]] (double (/ sum n)))}})
 
 ;; multi-row aggregation functions
 

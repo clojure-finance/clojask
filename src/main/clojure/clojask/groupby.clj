@@ -15,6 +15,7 @@
   (add-row [groups key row] "Append row, a vector, to the group of key.")
   (group-keys [groups] "The keys, in the order in which they first came up.")
   (group-rows [groups key] "The rows of the group of key, nil if there is none.")
+  (lazy-group-rows [groups key] "The rows of the group of key as a sequence that is read as it is walked, so they need not be in memory together.")
   (delete-groups [groups] "Delete the temporary files, if any."))
 
 (defn- group-of
@@ -33,6 +34,7 @@
     (.add ^ArrayList (group-of groups ordered key #(ArrayList.)) row))
   (group-keys [_] (seq ordered))
   (group-rows [_ key] (get @groups key))
+  (lazy-group-rows [_ key] (seq (get @groups key)))
   (delete-groups [_]))
 
 ;; FileGroups collects rows as lines of EDN in memory and, whenever there are
@@ -100,6 +102,35 @@
                  (long previous-length)
                  (conj text (String. (.array chunk) (int header-size) (int length) StandardCharsets/UTF_8))))))))
 
+(defn- chunk-positions
+  "The [offset length] of every chunk of group in the file, in order."
+  [channel ^FileGroup group]
+  (let [^longs last-chunk (.last-chunk group)]
+    (loop [offset (aget last-chunk 0)
+           length (aget last-chunk 1)
+           positions ()]
+      (if (neg? offset)
+        positions
+        (let [header (read-chunk channel offset header-size)]
+          (recur (.getLong header)
+                 (long (.getInt header))
+                 (conj positions [offset length])))))))
+
+(defn- lazy-rows
+  "The rows in lines, then those in the chunks at positions and in pending,
+   the text of the last rows. A chunk is read when its first row is asked
+   for, so one chunk at a time is in memory if the rows are not held on to."
+  [channel lines positions pending]
+  (lazy-seq
+   (if-let [lines (seq lines)]
+     (cons (read-string (first lines)) (lazy-rows channel (rest lines) positions pending))
+     (let [text (if-let [[offset length] (first positions)]
+                  (String. (.array (read-chunk channel (+ header-size (long offset)) length)) StandardCharsets/UTF_8)
+                  pending)]
+       (when text
+         (lazy-rows channel (line-seq (BufferedReader. (StringReader. text))) (rest positions)
+                    (when (seq positions) pending)))))))
+
 (deftype FileGroups [groups ordered dir ^FileChannel channel ^ArrayList unwritten
                      ^:unsynchronized-mutable ^long pending-count]
   Groups
@@ -121,6 +152,9 @@
             (comp (mapcat #(line-seq (BufferedReader. (StringReader. %))))
                   (map read-string))
             (group-text channel group))))
+  (lazy-group-rows [_ key]
+    (when-let [^FileGroup group (get @groups key)]
+      (lazy-rows channel nil (chunk-positions channel group) (str (.pending group)))))
   (delete-groups [_]
     (.close channel)
     (u/delete-temp-dir dir)))
