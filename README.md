@@ -20,12 +20,12 @@ A Clojure dataframe library for **larger-than-memory** datasets. Process million
 
 **Add to project.clj:**
 ```clojure
-[com.github.clojure-finance/clojask "2.2.0"]
+[com.github.clojure-finance/clojask "2.3.0"]
 ```
 
 **Or deps.edn:**
 ```clojure
-com.github.clojure-finance/clojask {:mvn/version "2.2.0"}
+com.github.clojure-finance/clojask {:mvn/version "2.3.0"}
 ```
 
 As a git or `:local/root` dependency, Clojask has three small Java classes to
