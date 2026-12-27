@@ -118,3 +118,26 @@
       (doseq [limit [0 1000000]]
         (with-redefs [groupby/max-pending limit]
           (is (= want (aggregated functions))))))))
+
+(deftest remembered-groups
+  (let [want (into {} (contents (filled (groupby/make-groups true))))
+        ;; every key several times, in runs and far apart, and one without a group
+        asked (concat (mapcat #(repeat 3 %) (keys want)) [["no such key"]] (shuffle (mapcat #(repeat 2 %) (keys want))))
+        k (first (keys want))]
+    (doseq [in-memory [true false]
+            cells [0 1000 1000000]] ;; a group has up to 195 cells
+      (testing (str "in memory " in-memory ", at most " cells " cells remembered")
+        (with-redefs [groupby/max-pending 0
+                      groupby/max-remembered cells]
+          (let [groups (filled (groupby/make-groups in-memory))
+                rows (groupby/remembering groups)]
+            (try
+              (is (= (map want asked) (map #(some-> (rows %) vec) asked)))
+              (when-not in-memory
+                (testing "a group is parsed again only if it is no longer remembered"
+                  (let [before (rows k)]
+                    (is (= (pos? cells) (identical? before (rows k))))
+                    (run! rows (keys want))
+                    (is (= (= 1000000 cells) (identical? before (rows k)))))))
+              (finally
+                (groupby/delete-groups groups)))))))))

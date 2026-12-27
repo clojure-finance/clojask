@@ -8,7 +8,7 @@
            [java.nio ByteBuffer]
            [java.nio.channels Channels FileChannel]
            [java.nio.charset StandardCharsets]
-           [java.util ArrayList]))
+           [java.util ArrayList Iterator LinkedHashMap Map$Entry]))
 
 (defprotocol Groups
   "One thread adds every row; after that any thread may read."
@@ -170,6 +170,38 @@
   (if in-memory
     (MemoryGroups. (volatile! {}) (ArrayList.))
     (make-file-groups)))
+
+(def ^:private max-remembered
+  "How many cells of groups one remembering may hold."
+  (quot (.maxMemory (Runtime/getRuntime)) 1024))
+
+(defn- cell-count
+  [rows]
+  (* (count rows) (max 1 (count (first rows)))))
+
+(defn remembering
+  "A function from a key to the rows of its group in groups, like group-rows,
+   for the use of one thread. Reading a group from a FileGroups means parsing
+   its rows, so the function keeps the groups it was asked for last, as long
+   as they have no more than max-remembered cells together."
+  [groups]
+  (if (instance? MemoryGroups groups)
+    #(group-rows groups %)
+    (let [remembered (LinkedHashMap. 16 0.75 true) ;; least recently used first
+          cells (volatile! 0)
+          limit (long max-remembered)]
+      (fn [key]
+        (or (.get remembered key)
+            (let [rows (group-rows groups key)
+                  size (cell-count rows)]
+              (when (and rows (<= size (quot limit 4)))
+                (.put remembered key rows)
+                (vswap! cells + size)
+                (let [^Iterator eldest (.iterator (.entrySet remembered))]
+                  (while (> (long @cells) limit)
+                    (vswap! cells - (cell-count (.getValue ^Map$Entry (.next eldest))))
+                    (.remove eldest))))
+              rows))))))
 
 (defn write-group-files
   "Append the rows of every group of groups, a FileGroups, to a file of its

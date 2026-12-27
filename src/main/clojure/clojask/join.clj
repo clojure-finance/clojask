@@ -1,7 +1,7 @@
 (ns clojask.join
   "Matching one row of dataframe a with the rows of dataframe b, for every
    join but the outer join."
-  (:require [clojask.groupby :refer [group-key group-rows]]
+  (:require [clojask.groupby :refer [group-key remembering]]
             [clojask.utils :as u]))
 
 (defn- nearest
@@ -28,12 +28,14 @@
    is 1 (inner), 2 (left or right), 4 (rolling forward) or 5 (rolling
    backward).
 
-   b-groups holds the rows of b, only the b-count columns the join needs:
+   The function is for one thread, since it remembers the groups of b that it
+   read last. b-groups holds the rows of b, only the b-count columns the join needs:
    formatted, or for a rolling join as they are, since b-roll is compared
    before b-format applies. A result row is a's cells at a-index followed by
    b's, reordered by write-index."
   [type limit a-keys a-roll a-index a-format b-groups b-roll b-count b-format write-index]
   (let [no-match [(vec (repeat b-count ""))]
+        group-of-b (remembering b-groups)
         matches (case (int type)
                   1 (fn [_ rows] rows)
                   2 (fn [_ rows] (or rows no-match))
@@ -42,6 +44,6 @@
                             [(u/gets-format row (range b-count) b-format)]
                             no-match)))]
     (fn [a-row]
-      (when-let [b-rows (matches a-row (group-rows b-groups (group-key a-row a-keys)))]
+      (when-let [b-rows (matches a-row (group-of-b (group-key a-row a-keys)))]
         (let [a-cells (u/gets-format a-row a-index a-format)]
           (map #(u/gets (into a-cells %) write-index) b-rows))))))
