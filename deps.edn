@@ -4,6 +4,12 @@
         com.google.code.externalsortinginjava/externalsortinginjava {:mvn/version "0.6.6"}
         com.github.clojure-finance/clojask-io {:mvn/version "1.0.10"}}
 
+ ;; As a git or :local/root dependency, the Java exception classes have to be
+ ;; compiled first: `clojure -X:deps prep` in the project that depends on it.
+ :deps/prep-lib {:ensure "target/classes"
+                 :alias :build
+                 :fn javac}
+
  :aliases
  {;; clojure -M:nrepl — nREPL server for interactive development.
   ;; Run `clojure -T:build javac` first (the Java exception classes).

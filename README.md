@@ -28,6 +28,9 @@ A Clojure dataframe library for **larger-than-memory** datasets. Process million
 com.github.clojure-finance/clojask {:mvn/version "2.1.7"}
 ```
 
+As a git or `:local/root` dependency, Clojask has three small Java classes to
+compile first: run `clojure -X:deps prep` once in your project.
+
 **Basic example** (using [Employees-example.csv](test/clojask/Employees-example.csv)):
 ```clojure
 (require '[clojask.dataframe :as ck])
