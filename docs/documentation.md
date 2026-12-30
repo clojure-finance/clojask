@@ -454,7 +454,7 @@ Unlike `clojask.classes.DataFrame.DataFrame`, it only supports three operations:
 
 A `group-by` or `aggregate` on either dataframe is ignored in the join, with a message.
 
-A join groups the rows of one dataframe by the join keys (the smaller one in an inner or outer join, the second one in a left or rolling join, the first in a right join) and, by default, keeps them in a temporary file. Its keys stay in memory, so with a key that hardly repeats, expect a few hundred bytes of heap per row of that dataframe. The rows that share one key need not fit in memory, except in an outer join or with `:in-memory true`.
+A join groups the rows of one dataframe by the join keys (the smaller one in an inner or outer join, the second one in a left or rolling join, the first in a right join) and, by default, keeps them in a temporary file. Its keys stay in memory, so with a key that hardly repeats, expect a few hundred bytes of heap per row of that dataframe. The rows that share one key need not fit in memory, except in an outer join or with `:in-memory true`. Where a left, right, rolling or outer join finds no match, the cells of the other dataframe are empty strings.
 
 This means you cannot further apply complicated operations to a joined dataframe. An alternative is to first compute the result, then read it in as a new dataframe.
 

@@ -2,7 +2,7 @@
   "The first rows of what compute would return, as maps, from a sample."
   (:require [clojask.api.gb-aggregate :as gb]
             [clojask.groupby :as groupby]
-            [clojask.utils :refer [calculated-columns eval-res filter-check]]))
+            [clojask.utils :refer [calculated-columns eval-res filter-checker]]))
 
 (defn- as-coll
   [result]
@@ -57,7 +57,7 @@
         index (if plain? (.getColIndex dataframe) (range (count (.getKeyIndex col-info))))
         calculated (calculated-columns operations)
         evaluated (comp (take sample-size)
-                        (filter (fn [row] (filter-check filters types row calculated #(eval-res row types operations %))))
+                        (filter (filter-checker filters types calculated #(eval-res %1 types operations %2)))
                         (map (fn [row] (mapv #(eval-res row types operations %) index))))
         format-cell (fn [value i]
                       (if-let [formatter (when formatting (get formatters i))]

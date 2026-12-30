@@ -179,11 +179,12 @@
                               result)
                             found))
                         (value row i))))
+            passes? (u/filter-checker filters types calculated value)
             rows (into []
                        (keep (fn [row]
                                (vreset! current row)
                                (vreset! seen {})
-                               (when (u/filter-check filters types row calculated #(value row %))
+                               (when (passes? row)
                                  (mapv (fn [i] (when i (finish i (value row i)))) index))))
                        batch)]
         (with-meta rows {::problems @problems})))))
@@ -443,16 +444,20 @@
         columns (mapv second aggre-func)
         formats (mapv (.getFormatter (:col-info df)) columns)
         n (count runners)
+        ;; arrays, so that a row costs no lookups of what to do with it
+        ^objects firsts (object-array (map :first runners))
+        ^objects steps (object-array (map :step runners))
+        ^ints cells (int-array columns)
         states (HashMap.)
         ordered (ArrayList.)
         add (fn [row]
               (let [key (groupby/group-key row groupby-keys)]
                 (if-let [^objects state (.get states key)]
                   (dotimes [j n]
-                    (aset state j ((:step (nth runners j)) (aget state j) (nth row (nth columns j)))))
+                    (aset state j ((aget steps j) (aget state j) (nth row (aget cells j)))))
                   (let [state (object-array n)]
                     (dotimes [j n]
-                      (aset state j ((:first (nth runners j)) (nth row (nth columns j)))))
+                      (aset state j ((aget firsts j) (nth row (aget cells j)))))
                     (.put states key state)
                     (.add ordered key)))))
         result (fn [key]
@@ -507,10 +512,11 @@
 (defn start-outer
   "Append to dist every group of a joined to b's group with the same key,
    then every group of b that had none. The rows of a have a-count columns,
-   those of b b-count; a result row is both, reordered by write-index."
+   those of b b-count; a result row is both, reordered by write-index. The
+   cells of a missing side are empty strings, as in join/joined-rows."
   [num-work a-groups b-groups dist a-count b-count write-index out]
-  (let [a-nil [(vec (repeat a-count nil))]
-        b-nil [(vec (repeat b-count nil))]
+  (let [a-nil [(vec (repeat a-count ""))]
+        b-nil [(vec (repeat b-count ""))]
         joined (fn [a-rows b-rows]
                  (vec (for [a-row a-rows b-row b-rows]
                         (u/gets (into a-row b-row) write-index))))

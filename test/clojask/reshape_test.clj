@@ -5,6 +5,7 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojask.dataframe :as ck]
+            [clojask.engine :as engine]
             [clojask.extensions.reshape :as rs]))
 
 (io/make-parents "test/clojask/test_outputs/.keep")
@@ -62,3 +63,11 @@
     (is (= (lines one) (lines melted)) "same rows in the same order as with one worker")
     (rs/dcast (ck/dataframe long-csv) cast ["family_id" "age_mother"] "measure" "value" ["dob_child1" "dob_child2" "dob_child3"] :num-worker 1)
     (is (same-table? (lines wide-csv) (lines cast)))))
+
+(deftest dcast-keeps-no-rows
+  (testing "one pass with a value per id and column, so no groups of rows are made"
+    (let [out "test/clojask/test_outputs/dcast-running.csv"
+          df (ck/dataframe (fn [] [["id" "m" "v"] ["1" "a" "x"] ["2" "b" "y"] ["1" "b" "z"] ["1" "a" "later"]]))]
+      (with-redefs [engine/start-groupby (fn [& _] (throw (Exception. "rows were grouped")))]
+        (rs/dcast df out ["id"] "m" "v" ["a" "b"]))
+      (is (= ["id,a,b" "1,x,z" "2,,y"] (lines out)) "the first value wins, a missing one is empty"))))

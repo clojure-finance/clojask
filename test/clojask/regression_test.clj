@@ -704,3 +704,43 @@
                (ck/operate (fn [^java.util.Date d] (.format (java.text.SimpleDateFormat. "yyyy-MM-dd") d)) "dmy" "dmy-iso"))
           result (rest (ck/compute df 8 nil))]
       (is (= (map #(conj % (first %)) rows) result)))))
+
+(deftest filters-of-any-number-of-columns
+  (let [row (fn [i] [(str i) (str (mod i 3)) (str (mod i 5))])
+        df #(doto (ck/dataframe (fn [] (cons ["a" "b" "c"] (map row (range 30)))))
+              (ck/set-type "a" "int"))
+        kept (fn [pred] (map row (clojure.core/filter pred (range 30))))
+        same? #(= (mod % 3) (mod % 5))]
+    (is (= (kept #(< % 20)) (rows (doto (df) (ck/filter "a" #(< % 20))))))
+    (is (= (kept same?) (rows (doto (df) (ck/filter ["b" "c"] =)))))
+    (is (= (kept #(and (even? %) (same? %)))
+           (rows (doto (df) (ck/filter ["a" "b" "c"] (fn [a b c] (and (even? a) (= b c))))))))
+    (testing "several filters, in compute and in preview"
+      (let [df (doto (df)
+                 (ck/filter "a" #(< % 20))
+                 (ck/filter ["b" "c"] =)
+                 (ck/filter ["a" "b" "c"] (fn [a _ _] (even? a))))
+            want (kept #(and (< % 20) (same? %) (even? %)))]
+        (is (= [0 2 16] (map (comp parse-long first) want)))
+        (is (= want (rows df)))
+        (is (= (count want) (count (ck/preview df 100 100))))))))
+
+(deftest outer-join-leaves-the-missing-side-empty-like-a-left-join
+  (doseq [in-memory [false true]]
+    (let [a #(ck/dataframe (fn [] [["k" "v"] ["1" "a1"] ["2" "a2"]]))
+          b #(ck/dataframe (fn [] [["k" "w"] ["2" "b2"] ["3" "b3"]]))]
+      (is (= [["1" "a1" "" ""] ["2" "a2" "2" "b2"]]
+             (rows (ck/left-join (a) (b) "k" "k") :in-memory in-memory)))
+      (is (= [["1" "a1" "" ""] ["2" "a2" "2" "b2"] ["" "" "3" "b3"]]
+             (rows (ck/outer-join (a) (b) "k" "k") :in-memory in-memory))))))
+
+(deftest dates-that-do-not-exist-are-not-rolled-over
+  (let [df (doto (ck/dataframe (fn [] [["d"] ["2020-02-29"] ["2020-02-31"] ["2021-13-01"]]))
+             (ck/set-type "d" "date"))
+        warnings (java.io.StringWriter.)]
+    (binding [*err* warnings]
+      (is (= [["2020-02-29"] [""] [""]] (rows df))))
+    (is (re-find #"2 cells did not fit" (str warnings))))
+  (testing "with a pattern, such a cell is an error"
+    (is (thrown? OperationException
+                 (ck/set-type (ck/dataframe (fn [] [["d"] ["31/02/2020"]])) "d" "date:dd/MM/yyyy")))))

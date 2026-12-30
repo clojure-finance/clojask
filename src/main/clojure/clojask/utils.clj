@@ -62,19 +62,32 @@
   [operations]
   (into #{} (keep (fn [[i description]] (when (not= [i] (first description)) i))) operations))
 
-(defn filter-check
-  "Whether row passes every filter, a pair of a predicate and the indices of
-   its columns. A predicate gets the parsed input cells, except for the
-   columns in calculated, where it gets (value-of index)."
-  [filters types row calculated value-of]
-  (every? (fn [[predicate index]]
-            (apply predicate (map (fn [i]
-                                    (if (calculated i)
-                                      (value-of i)
-                                      (let [cell (nth row i)]
-                                        (if-let [parser (get types i)] (parser cell) cell))))
-                                  index)))
-          filters))
+(defn filter-checker
+  "A function that tells whether a row passes every filter, a pair of a
+   predicate and the indices of its columns. A predicate gets the parsed input
+   cells, except for the columns in calculated, where it gets
+   (value-of row index). Made once for many rows, like evaluator."
+  [filters types calculated value-of]
+  (let [cell (fn [i]
+               (cond
+                 (calculated i) (fn [row] (value-of row i))
+                 (get types i) (let [parser (get types i)]
+                                 (fn [row] (parser (nth row i))))
+                 :else (fn [row] (nth row i))))
+        check (fn [[predicate index]]
+                (let [cells (mapv cell index)]
+                  (case (count cells)
+                    1 (let [a (nth cells 0)]
+                        (fn [row] (predicate (a row))))
+                    2 (let [a (nth cells 0)
+                            b (nth cells 1)]
+                        (fn [row] (predicate (a row) (b row))))
+                    (fn [row] (apply predicate (map #(% row) cells))))))
+        checks (mapv check filters)]
+    (case (count checks)
+      0 (constantly true)
+      1 (nth checks 0)
+      (fn [row] (every? #(% row) checks)))))
 
 (defn blank-cell?
   "Whether an input cell holds nothing, as opposed to something unreadable."
@@ -101,11 +114,14 @@
 
 (defn- date-format
   "A function that returns the calling thread's SimpleDateFormat of pattern:
-   one cannot be shared between threads, and making one per cell is slow."
+   one cannot be shared between threads, and making one per cell is slow. It
+   is strict, so that a date that does not exist, 2020-02-31, does not parse
+   instead of becoming 2020-03-02."
   [^String pattern]
   (let [formats (ThreadLocal/withInitial
                  (reify java.util.function.Supplier
-                   (get [_] (java.text.SimpleDateFormat. pattern))))]
+                   (get [_] (doto (java.text.SimpleDateFormat. pattern)
+                              (.setLenient false)))))]
     (fn [] (.get formats))))
 
 (def ^:private iso-date-format (date-format "yyyy-MM-dd"))

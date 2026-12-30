@@ -148,7 +148,7 @@ Reshape the dataframe from wide to long.
 
 #### `dcast`
 
-Reshape the dataframe from long to wide, the inverse of `melt`. `dcast` adds its group-by and aggregations to the dataframe it is given, so give each call a fresh dataframe.
+Reshape the dataframe from long to wide, the inverse of `melt`. `dcast` adds its group-by and aggregations to the dataframe it is given, so give each call a fresh dataframe. It reads the rows once and keeps only the id values and their entries, no temporary files.
 
 | Argument     | Type                                 | Function                                    | Remarks                                                      |
 | ------------ | ------------------------------------ | ------------------------------------------- | ------------------------------------------------------------ |
